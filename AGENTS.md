@@ -1,5 +1,12 @@
 # T3 Code
 
+## Personal fork
+
+- Keep personal changes on `personal`. Integrate upstream Stable tags in a separate worktree and keep fork changes in focused commits.
+- Validate features in an isolated worktree. When existing threads or realistic data volume matter, seed the worktree with `vp run migrate-dev-db` from the read-only local snapshot. Use a disposable repository for tests that write files, even when the snapshot points to real projects.
+- Exercise the affected flow in the actual client and run focused checks. Report the commands, the behavior observed, and any gaps. Keep private history, credentials, and unredacted captures out of Git and public reports.
+- Test builds only against isolated state. The daily Mac app uses its existing T3 home and desktop profile. Run the personal installer only when Alec requests an installation and has quit the app and stopped its local background server.
+
 T3 Code is a minimal GUI for coding agents. A Node WebSocket server wraps provider CLIs and agents (Codex, Claude Code, Cursor, Grok, OpenCode, Antigravity, Kiro, Pi, Muse Code, fx) and serves web, desktop, and mobile clients.
 
 You can think of T3 Code as an open source "bring-your-own-subscription" alternative to apps like Claude Desktop, Codex App, Cursor Glass and Conductor.
