@@ -4,6 +4,8 @@ import {
   ForwardCompatibleArray,
   NonBlankString,
   NonNegativeInt,
+  ProjectId,
+  ThreadId,
   TrimmedNonEmptyString,
 } from "./baseSchemas.ts";
 import { ProviderDriverKind, ProviderInstanceId } from "./providerInstance.ts";
@@ -56,12 +58,23 @@ export const UsageCategoryCost = Schema.Struct({
 });
 export type UsageCategoryCost = typeof UsageCategoryCost.Type;
 
+export const UsageTask = Schema.Struct({
+  threadId: ThreadId,
+  title: Schema.String,
+  projectId: ProjectId,
+  projectTitle: Schema.String,
+  lastTurnCompletedAt: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
+  rootThread: Schema.optional(Schema.Struct({ threadId: ThreadId, title: Schema.String })),
+});
+export type UsageTask = typeof UsageTask.Type;
+
 export const UsageBucket = Schema.Struct({
   day: UsageDay,
   hourStart: Schema.optional(TrimmedNonEmptyString),
   provider: UsageProviderKind,
   model: TrimmedNonEmptyString,
   sourcePath: Schema.optional(NonBlankString),
+  task: Schema.optional(UsageTask),
   totals: UsageTokenTotals,
   costUsd: Schema.Number,
   cacheSavingsUsd: Schema.Number,
@@ -153,6 +166,7 @@ export const UsageSummaryInput = Schema.Struct({
   /** Reuse a completed scan covering this window when it finished within this many milliseconds. */
   maxStaleMs: Schema.optional(NonNegativeInt),
   modelFilter: Schema.optional(UsageModelFilter),
+  includeTasks: Schema.optional(Schema.Boolean),
   /** Revision from a previous summary; when matched, the server omits `buckets` and sets `notModified`. */
   ifRevision: Schema.optional(TrimmedNonEmptyString),
 });
@@ -178,6 +192,7 @@ export const UsageSummary = Schema.Struct({
   sources: ForwardCompatibleArray(UsageSource),
   pricing: UsagePricing,
   scanDurationMs: NonNegativeInt,
+  includesTasks: Schema.optional(Schema.Boolean),
   /** The filter the server applied; absent means unfiltered, including servers that predate filters. */
   modelFilter: Schema.optional(UsageModelFilter),
   /** Absent from servers that read every provider without asking. */
@@ -188,6 +203,39 @@ export const UsageSummary = Schema.Struct({
   notModified: Schema.optional(Schema.Literal(true)),
 });
 export type UsageSummary = typeof UsageSummary.Type;
+
+export const ThreadUsageCostInput = Schema.Struct({
+  threadId: ThreadId,
+  includeTurns: Schema.optional(Schema.Boolean),
+});
+export type ThreadUsageCostInput = typeof ThreadUsageCostInput.Type;
+
+/** A thread's own recorded turn usage, priced as the usage summary prices it. */
+export const ThreadUsageCost = Schema.Struct({
+  totals: UsageTokenTotals,
+  /** Null when no turn has a known price. */
+  costUsd: Schema.NullOr(Schema.Number),
+  /** A partial price cannot be attributed to the full token counts beside it. */
+  categoryCostUsd: Schema.NullOr(UsageCategoryCost),
+  /** The base-rate estimate also includes guesses or omits usage. */
+  estimated: Schema.Boolean,
+  unpricedTokens: NonNegativeInt,
+  /** Models whose tokens count in `totals` but not in the cost. */
+  unpricedModels: Schema.Array(TrimmedNonEmptyString),
+  /** Finished turns that reported no usage. */
+  turnsWithoutUsage: NonNegativeInt,
+  directCostUsd: Schema.optional(Schema.NullOr(Schema.Number)),
+  turns: Schema.optional(
+    Schema.Array(
+      Schema.Struct({
+        runId: Schema.String,
+        costUsd: Schema.NullOr(Schema.Number),
+        partial: Schema.Boolean,
+      }),
+    ),
+  ),
+});
+export type ThreadUsageCost = typeof ThreadUsageCost.Type;
 
 export class UsageReadError extends Schema.TaggedError<UsageReadError>()("UsageReadError", {
   reason: Schema.Literals(["scanFailed", "invalidWindow"]),

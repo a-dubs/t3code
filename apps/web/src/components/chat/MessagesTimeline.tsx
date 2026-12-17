@@ -1,3 +1,4 @@
+import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { readAloudController } from "../../speech/readAloud";
 import { setReadAloudRevealer } from "../../speech/readAloudHighlight";
 import { readAloudSourceAt } from "../../speech/readAloudHighlight";
@@ -163,6 +164,9 @@ import {
 import { useThreadFindPositionReader } from "./useThreadFindPositionReader";
 import { ThreadActivityAnnouncer } from "./ThreadActivityAnnouncer";
 import { useStableHandoffRuns, useIncrementalTimelineRows, useStableRows } from "./useTimelineRows";
+import { formatUsd } from "@t3tools/shared/usageFormat";
+import { orchestrationEnvironment } from "../../state/orchestration";
+import { useEnvironmentQueryData } from "../../state/query";
 import { useClientSettings } from "../../hooks/useSettings";
 import { useAtomValue } from "@effect/atom-react";
 import { serverEnvironment } from "../../state/server";
@@ -2203,6 +2207,37 @@ function WorkHistorySkeleton() {
   );
 }
 
+function TurnCost({ runId }: { readonly runId: string }) {
+  const { threadRef } = use(TimelineRowCtx);
+  const enabled = useClientSettings((settings) => settings.threadDetailsItems.turnCost === true);
+  const gt = useGT();
+  const cost = useEnvironmentQueryData(
+    enabled && threadRef
+      ? orchestrationEnvironment.threadUsageCost({
+          environmentId: threadRef.environmentId,
+          input: { threadId: threadRef.threadId, includeTurns: true },
+        })
+      : null,
+  );
+  const turn = cost?.turns?.find((item) => item.runId === runId);
+  if (!turn) return null;
+  const amount =
+    turn.costUsd === null
+      ? gt`Unavailable`
+      : turn.costUsd > 0 && turn.costUsd < 0.01
+        ? `<${formatUsd(0.01)}`
+        : formatUsd(turn.costUsd);
+  const label = turn.partial ? gt`Partial API cost estimate` : gt`Estimated API cost`;
+  return (
+    <SharedTooltipTrigger
+      render={<span className="text-xs tabular-nums text-muted-foreground" />}
+      label={label}
+    >
+      {amount}
+    </SharedTooltipTrigger>
+  );
+}
+
 function TurnFoldTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "turn-fold" }> }) {
   const ctx = use(TimelineRowCtx);
   const { loading, error, toggle } = useDeferredWorkLoading(row, () =>
@@ -2235,6 +2270,7 @@ function TurnFoldTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "turn-
           timestampFormat={ctx.timestampFormat}
           className="ms-auto"
         />
+        <TurnCost runId={row.runId} />
       </div>
       {loading ? <WorkHistorySkeleton /> : null}
     </div>

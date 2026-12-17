@@ -7,10 +7,16 @@ import type {
   UsageModelSelector,
   UsageResolution,
   UsageTokenTotals,
+  UsageTask,
 } from "@t3tools/contracts";
 
-import { EMPTY_TOTALS, type UsageRecord } from "@t3tools/provider-core/server/usage";
-import { lookupRate, priceUsageWithCacheSavings, type RateTable } from "./usagePricing.ts";
+import { EMPTY_TOTALS, totalTokens, type UsageRecord } from "@t3tools/provider-core/server/usage";
+import {
+  addCategoryCost,
+  lookupRate,
+  priceUsageWithCacheSavings,
+  type RateTable,
+} from "./usagePricing.ts";
 
 // en-CA gives ISO-ordered parts in the requested zone; Date getters are host-local.
 function makeDayFormatter(timeZone: string): (timestampMs: number) => string | null {
@@ -76,6 +82,7 @@ export interface AggregateOptions {
   readonly modelAliases?: ReadonlyMap<string, string>;
   readonly rateModel?: (provider: UsageRecord["provider"], model: string) => string | undefined;
   readonly modelFilter?: UsageModelFilter;
+  readonly taskForRecord?: (record: UsageRecord) => UsageTask | undefined;
   readonly resolution?: UsageResolution;
   readonly sinceTimeMs?: number;
   readonly untilTimeMs?: number;
@@ -122,6 +129,30 @@ export function resolveModelAliases(
     if (target !== null && target !== undefined) resolved.set(model, target);
   }
   return resolved;
+}
+
+/**
+ * Replaces the record's model with its alias target, which is looked up by the original ID. The target
+ * prices with its own rate; only an unpriced target goes through the provider's own rate naming.
+ */
+export function applyModelAlias<
+  Priced extends Pick<UsageRecord, "model" | "rateModel"> & { readonly provider: string },
+>(
+  record: Priced,
+  options: {
+    readonly modelAliases?: ReadonlyMap<string, string>;
+    readonly rates: RateTable;
+    readonly rateModel?: (provider: Priced["provider"], model: string) => string | undefined;
+  },
+) {
+  const model = options.modelAliases?.get(record.model);
+  if (model === undefined) return record;
+  const { rateModel: _rateModel, ...rest } = record;
+  const rateModel =
+    lookupRate(options.rates, model) === null
+      ? options.rateModel?.(record.provider, model)
+      : undefined;
+  return rateModel === undefined ? { ...rest, model } : { ...rest, model, rateModel };
 }
 
 /** Matches original IDs, so an alias cannot pull excluded usage into a kept model. */
@@ -209,19 +240,7 @@ export function preAggregateFileRecords(
     if (day === null) continue;
     rawDays.add(day);
     if (!keepsUsageRecord(options.modelFilter, input)) continue;
-    const aliasedModel = options.modelAliases?.get(input.model);
-    let record = input;
-    if (aliasedModel !== undefined) {
-      const { rateModel: _rateModel, ...rest } = input;
-      const rateModel =
-        lookupRate(options.rates, aliasedModel) === null
-          ? options.rateModel?.(input.provider, aliasedModel)
-          : undefined;
-      record =
-        rateModel === undefined
-          ? { ...rest, model: aliasedModel }
-          : { ...rest, model: aliasedModel, rateModel };
-    }
+    const record = applyModelAlias(input, options);
     const key = `${day}\u0000${record.provider}\u0000${record.model}`;
     let entry = buckets.get(key);
     if (entry === undefined) {
@@ -276,6 +295,14 @@ export function makeUsageDayFormatter(timeZone: string): (timestampMs: number) =
   return makeDayFormatter(timeZone);
 }
 
+export function addTokenTotals(totals: MutableBucket["totals"], add: UsageTokenTotals) {
+  totals.uncachedInputTokens += add.uncachedInputTokens;
+  totals.cachedInputTokens += add.cachedInputTokens;
+  totals.cacheCreationTokens += add.cacheCreationTokens;
+  totals.outputTokens += add.outputTokens;
+  totals.reasoningTokens += add.reasoningTokens;
+}
+
 function accumulateRecord(
   bucket: MutableBucket,
   record: UsageRecord,
@@ -284,26 +311,9 @@ function accumulateRecord(
 ): void {
   const priced = priceUsageWithCacheSavings(rates, record, priceOverrides);
 
-  const totals = bucket.totals;
-  totals.uncachedInputTokens += record.totals.uncachedInputTokens;
-  totals.cachedInputTokens += record.totals.cachedInputTokens;
-  totals.cacheCreationTokens += record.totals.cacheCreationTokens;
-  totals.outputTokens += record.totals.outputTokens;
-  totals.reasoningTokens += record.totals.reasoningTokens;
+  addTokenTotals(bucket.totals, record.totals);
   bucket.costUsd += priced.costUsd;
-  if (priced.categoryCostUsd !== null) {
-    const sum = bucket.categoryCostUsd;
-    const add = priced.categoryCostUsd;
-    bucket.categoryCostUsd =
-      sum === null
-        ? add
-        : {
-            input: sum.input + add.input,
-            cacheRead: sum.cacheRead + add.cacheRead,
-            cacheWrite: sum.cacheWrite + add.cacheWrite,
-            output: sum.output + add.output,
-          };
-  }
+  bucket.categoryCostUsd = addCategoryCost(bucket.categoryCostUsd, priced.categoryCostUsd);
   if (record.speed === "fast") bucket.fastCostUsd += priced.costUsd;
   if (record.speed === "ultrafast") bucket.ultrafastCostUsd += priced.costUsd;
   bucket.speedPremiumUsd += priced.speedPremiumUsd;
@@ -311,11 +321,7 @@ function accumulateRecord(
   bucket.records += 1;
   if (priced.costSource === "unpriced") {
     bucket.unpricedRecords += 1;
-    bucket.unpricedTokens +=
-      record.totals.uncachedInputTokens +
-      record.totals.cachedInputTokens +
-      record.totals.cacheCreationTokens +
-      record.totals.outputTokens;
+    bucket.unpricedTokens += totalTokens(record.totals);
   }
   if (priced.costSource === "providerReported") bucket.providerReportedRecords += 1;
 }
@@ -409,6 +415,7 @@ interface Contribution {
 /** Deduplicates across the whole scan; Claude copies records into resumed/forked transcripts. */
 export class UsageAggregator {
   readonly #buckets = new Map<string, MutableBucket>();
+  readonly #tasks = new Map<string, UsageTask>();
   readonly #seen = new Map<string, Contribution>();
   readonly #toDay: (timestampMs: number) => string | null;
   readonly #hourlyWindow: { readonly sinceTimeMs: number; readonly untilTimeMs: number } | null;
@@ -419,6 +426,7 @@ export class UsageAggregator {
     readonly provider: string;
     readonly model: string;
     readonly source: string;
+    readonly taskId: string;
     readonly bucket: MutableBucket;
   } | null = null;
   #duplicatesDropped = 0;
@@ -442,7 +450,7 @@ export class UsageAggregator {
 
   add(input: UsageRecord, sourcePath?: string): boolean {
     if (!keepsUsageRecord(this.#options.modelFilter, input)) return false;
-    const record = this.#mapModel(input);
+    const record = applyModelAlias(input, this.#options);
     if (record.dedupeKey !== null) {
       const held = this.#seen.get(record.dedupeKey);
       if (held !== undefined) {
@@ -478,26 +486,9 @@ export class UsageAggregator {
       return false;
     }
     const bucket = this.#bucketFor(entry.day, -1, entry.provider, entry.model, sourcePath ?? "");
-    const totals = bucket.totals;
-    totals.uncachedInputTokens += entry.totals.uncachedInputTokens;
-    totals.cachedInputTokens += entry.totals.cachedInputTokens;
-    totals.cacheCreationTokens += entry.totals.cacheCreationTokens;
-    totals.outputTokens += entry.totals.outputTokens;
-    totals.reasoningTokens += entry.totals.reasoningTokens;
+    addTokenTotals(bucket.totals, entry.totals);
     bucket.costUsd += entry.costUsd;
-    if (entry.categoryCostUsd !== null) {
-      const sum = bucket.categoryCostUsd;
-      const add = entry.categoryCostUsd;
-      bucket.categoryCostUsd =
-        sum === null
-          ? add
-          : {
-              input: sum.input + add.input,
-              cacheRead: sum.cacheRead + add.cacheRead,
-              cacheWrite: sum.cacheWrite + add.cacheWrite,
-              output: sum.output + add.output,
-            };
-    }
+    bucket.categoryCostUsd = addCategoryCost(bucket.categoryCostUsd, entry.categoryCostUsd);
     bucket.fastCostUsd += entry.fastCostUsd;
     bucket.ultrafastCostUsd += entry.ultrafastCostUsd;
     bucket.speedPremiumUsd += entry.speedPremiumUsd;
@@ -532,23 +523,13 @@ export class UsageAggregator {
       this.#hourlyWindow === null
         ? -1
         : Math.floor((record.timestampMs - this.#hourlyWindow.sinceTimeMs) / HOUR_MS);
-    return this.#bucketFor(day, hourIndex, record.provider, record.model, source);
+    const task = this.#options.taskForRecord?.(record);
+    if (task !== undefined) this.#tasks.set(task.threadId, task);
+    return this.#bucketFor(day, hourIndex, record.provider, record.model, source, task?.threadId);
   }
 
   #accumulate(bucket: MutableBucket, record: UsageRecord): void {
     accumulateRecord(bucket, record, this.#options.rates, this.#options.priceOverrides);
-  }
-
-  // Aliases use the target's rate. Only an unpriced target goes through the provider's own rate naming.
-  #mapModel(record: UsageRecord): UsageRecord {
-    const model = this.#options.modelAliases?.get(record.model);
-    if (model === undefined) return record;
-    const { rateModel: _rateModel, ...rest } = record;
-    const rateModel =
-      lookupRate(this.#options.rates, model) === null
-        ? this.#options.rateModel?.(record.provider, model)
-        : undefined;
-    return rateModel === undefined ? { ...rest, model } : { ...rest, model, rateModel };
   }
 
   // Time-ordered records usually reuse the previous bucket; avoid rebuilding its key.
@@ -558,6 +539,7 @@ export class UsageAggregator {
     provider: string,
     model: string,
     source: string,
+    taskId = "",
   ): MutableBucket {
     const last = this.#lastBucket;
     if (
@@ -566,14 +548,15 @@ export class UsageAggregator {
       last.hourIndex === hourIndex &&
       last.provider === provider &&
       last.model === model &&
-      last.source === source
+      last.source === source &&
+      last.taskId === taskId
     ) {
       return last.bucket;
     }
     const window = this.#hourlyWindow;
     const hourStart =
       window === null ? "" : new Date(window.sinceTimeMs + hourIndex * HOUR_MS).toISOString();
-    const key = `${day}\u0000${hourStart}\u0000${provider}\u0000${model}\u0000${source}`;
+    const key = `${day}\u0000${hourStart}\u0000${provider}\u0000${model}\u0000${source}\u0000${taskId}`;
     let bucket = this.#buckets.get(key);
     if (bucket === undefined) {
       bucket = {
@@ -592,7 +575,7 @@ export class UsageAggregator {
       };
       this.#buckets.set(key, bucket);
     }
-    this.#lastBucket = { day, hourIndex, provider, model, source, bucket };
+    this.#lastBucket = { day, hourIndex, provider, model, source, taskId, bucket };
     return bucket;
   }
 
@@ -605,9 +588,11 @@ export class UsageAggregator {
     for (const [key, bucket] of this.#buckets) {
       const [day = "", hourStart = "", provider = ""] = key.split("\u0000", 3);
       const modelStart = day.length + hourStart.length + provider.length + 3;
-      const sourceSeparator = key.lastIndexOf("\u0000");
+      const taskSeparator = key.lastIndexOf("\u0000");
+      const sourceSeparator = key.lastIndexOf("\u0000", taskSeparator - 1);
       const model = key.slice(modelStart, sourceSeparator);
-      const sourcePath = key.slice(sourceSeparator + 1);
+      const sourcePath = key.slice(sourceSeparator + 1, taskSeparator);
+      const task = this.#tasks.get(key.slice(taskSeparator + 1));
       const category = bucket.categoryCostUsd;
       const fastCostUsd = roundUsd(bucket.fastCostUsd);
       const ultrafastCostUsd = roundUsd(bucket.ultrafastCostUsd);
@@ -618,6 +603,7 @@ export class UsageAggregator {
         provider: provider as UsageBucket["provider"],
         model,
         ...(sourcePath === "" ? {} : { sourcePath }),
+        ...(task === undefined ? {} : { task }),
         totals: { ...bucket.totals },
         costUsd: bucket.costUsd,
         cacheSavingsUsd: bucket.cacheSavingsUsd,
