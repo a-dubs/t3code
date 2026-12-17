@@ -40,7 +40,12 @@ export const orchestrationEnvironment = createOrchestrationEnvironmentAtoms(conn
       rows?.filter((run) => run.status === "rolled_back").map((run) => run.id),
     ).pipe(Atom.withEquality(Equal.equals));
     const prices = serverEnvironment.usagePricingAtom(environmentId);
-    return Atom.make((get) => [get(turns), get(rewound), get(prices)]);
+    const delegated = Atom.map(thread, (value) =>
+      value?.projection.subagents
+        .filter((task) => task.origin === "app_owned" && task.childThreadId !== null)
+        .map((task) => `${task.id}:${task.childThreadId}:${task.status}`),
+    ).pipe(Atom.withEquality(Equal.equals));
+    return Atom.make((get) => [get(turns), get(rewound), get(prices), get(delegated)]);
   },
 });
 

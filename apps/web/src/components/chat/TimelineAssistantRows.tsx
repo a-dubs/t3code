@@ -1,3 +1,8 @@
+import { formatUsd } from "@t3tools/shared/usageFormat";
+import { orchestrationEnvironment } from "../../state/orchestration";
+import { useEnvironmentQueryData } from "../../state/query";
+import { useFormattingLocale } from "../../i18n/I18nProvider";
+import { useClientSettings } from "../../hooks/useSettings";
 import { ReadAloudButton, toastReadAloudError } from "./ReadAloudButton";
 import {
   clearReadAloudHover,
@@ -105,6 +110,7 @@ export function AssistantTimelineRow({ row }: { row: Extract<TimelineRow, { kind
             message={row.message}
             showCopyButton={row.showAssistantCopyButton}
             copyStreaming={row.assistantCopyStreaming}
+            showTurnCost={row.showTurnCost === true}
           />
         ) : null}
       </div>
@@ -211,6 +217,7 @@ export function AssistantMetaTimelineRow({
         message={row.message}
         showCopyButton={row.showAssistantCopyButton}
         copyStreaming={row.assistantCopyStreaming}
+        showTurnCost={row.showTurnCost === true}
         alwaysVisible
       />
     </div>
@@ -224,6 +231,7 @@ function AssistantMessageMeta({
   showCopyButton,
   copyStreaming,
   alwaysVisible = false,
+  showTurnCost,
 }: {
   className?: string;
   projectedItem?: Extract<TimelineRow, { kind: "message" }>["projectedItem"];
@@ -231,6 +239,7 @@ function AssistantMessageMeta({
   showCopyButton: boolean;
   copyStreaming: boolean;
   alwaysVisible?: boolean;
+  showTurnCost: boolean;
 }) {
   const ctx = use(TimelineRowCtx);
   const m = useMessages();
@@ -270,7 +279,40 @@ function AssistantMessageMeta({
           {formatDayAwareTimestamp(message.updatedAt, ctx.timestampFormat, undefined, undefined, m)}
         </SharedTooltipTrigger>
       )}
+      {showTurnCost && message.runId ? <TurnCost runId={message.runId} /> : null}
     </div>
+  );
+}
+
+export function TurnCost({ runId }: { readonly runId: string }) {
+  const { threadRef } = use(TimelineRowCtx);
+  const enabled = useClientSettings((settings) => settings.threadDetailsItems.turnCost === true);
+  const gt = useGT();
+  const locale = useFormattingLocale();
+  const cost = useEnvironmentQueryData(
+    enabled && threadRef
+      ? orchestrationEnvironment.threadUsageCost({
+          environmentId: threadRef.environmentId,
+          input: { threadId: threadRef.threadId, includeTurns: true },
+        })
+      : null,
+  );
+  const turn = cost?.turns?.find((item) => item.runId === runId);
+  if (!turn) return null;
+  const amount =
+    turn.costUsd === null
+      ? gt`Unavailable`
+      : turn.costUsd > 0 && turn.costUsd < 0.01
+        ? `<${formatUsd(0.01, locale)}`
+        : formatUsd(turn.costUsd, locale);
+  const label = turn.partial ? gt`Partial API cost estimate` : gt`Estimated API cost`;
+  return (
+    <SharedTooltipTrigger
+      render={<span className="text-xs tabular-nums text-muted-foreground" />}
+      label={label}
+    >
+      {amount}
+    </SharedTooltipTrigger>
   );
 }
 

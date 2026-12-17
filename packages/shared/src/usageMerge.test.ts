@@ -297,6 +297,39 @@ describe("mergeUsage", () => {
     expect(merged.sessions).toBe(1);
   });
 
+  it("supplements whole usage cells when task bindings differ across scans", () => {
+    const task = {
+      threadId: ThreadId.make("task"),
+      title: "Task",
+      projectId: ProjectId.make("project"),
+      projectTitle: "Project",
+    };
+    const source = { provider: "claude" as const, hostId: "host", homePath: "/claude" };
+    const day = "2026-08-08" as UsageDay;
+    const complete = environment("old", {
+      ...summary([bucket({ task })], [source]),
+      includesTasks: true,
+    });
+    const partial = summary(
+      [bucket(), bucket({ day, task, costUsd: 3 }), bucket({ day, costUsd: 2 })],
+      [source],
+    );
+    const merged = mergeUsage(
+      [
+        complete,
+        environment("new", {
+          ...partial,
+          includesTasks: true,
+          readAt: "2026-08-08T01:00:00.000Z",
+          sources: partial.sources.map((entry) => ({ ...entry, status: "partial" })),
+        }),
+      ],
+      USAGE_CONTRACT_VERSION,
+    );
+    expect(merged.daily.map(({ costUsd }) => costUsd)).toEqual([10, 5]);
+    expect(merged.costUsd).toBe(15);
+  });
+
   it("identifies an environment reporting an older contract version", () => {
     const merged = mergeUsage(
       [

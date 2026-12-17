@@ -2785,6 +2785,14 @@ describe("linked timeline resources", () => {
     expect(collapsed.find((row) => row.id === "summary:created")).toMatchObject({
       resourceSummary: true,
     });
+    expect(collapsed.find((row) => row.id === "assistant-meta:final")).not.toHaveProperty(
+      "showTurnCost",
+    );
+    const replyOnly = deriveMessagesTimelineRows({
+      ...common,
+      timelineEntries: timelineEntries.filter((entry) => entry.id === "final"),
+    });
+    expect(replyOnly.find((row) => row.id === "final")).toMatchObject({ showTurnCost: true });
     const expanded = deriveMessagesTimelineRows({
       ...common,
       timelineEntries,

@@ -1167,13 +1167,14 @@ it.effect("command reads narrow records and prompts without compaction", () =>
         },
       });
     }
-    // Usage spans the whole thread except the dropped prompt (12) and the rewound run (13).
+    // The dropped prompt (12) is excluded. Rewound spend (13) remains in the thread total.
     const usage = yield* store.getThreadTurnUsage(threadId);
     assert.deepEqual(
       usage.map((row) => row.turnTokenUsage?.inputTokens ?? 0).toSorted((a, b) => a - b),
-      [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 14, 15],
+      [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 14, 15],
     );
     assert.isTrue(usage.every((row) => row.fallbackModel === "run-model"));
+    assert.strictEqual(usage.find((row) => row.turnTokenUsage?.inputTokens === 13)?.runId, null);
     assert.strictEqual(
       (yield* store
         .getThreadTurnUsage(ThreadId.make("thread:turn-usage:unknown"))

@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { Link } from "@tanstack/react-router";
 import { scopeProjectRef } from "@t3tools/client-runtime/environment";
-import type { TaskTotals } from "@t3tools/shared/usageMerge";
+import type { ModelTotals, TaskTotals } from "@t3tools/shared/usageMerge";
 import { formatTokens, formatUsd } from "@t3tools/shared/usageFormat";
 import { ChevronRightIcon, FolderIcon } from "lucide-react";
 import { T, useGT, useLocale } from "gt-react";
@@ -9,7 +9,13 @@ import { T, useGT, useLocale } from "gt-react";
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "../ui/collapsible";
 import { ProjectFavicon } from "../ProjectFavicon";
 import { useProject } from "../../state/entities";
+import { mergeAnsweredUsage, type EnvironmentUsageStatus } from "../../state/usage";
 import { rankRootTasks, tasksByProject } from "./usageBreakdown";
+import { PROVIDER_PRESENTATION } from "./usageProviders";
+
+function modelKey(model: Pick<ModelTotals, "provider" | "model">) {
+  return JSON.stringify([model.provider, model.model]);
+}
 
 function UsageProjectIcon({ entry }: { readonly entry: TaskTotals }) {
   const project = useProject(
@@ -24,12 +30,16 @@ function UsageProjectIcon({ entry }: { readonly entry: TaskTotals }) {
 
 export function UsageTasks({
   tasks,
+  models,
+  environments,
   grouping,
   metric,
   pending,
   unsupported,
 }: {
   readonly tasks: readonly TaskTotals[];
+  readonly models: readonly ModelTotals[];
+  readonly environments: readonly EnvironmentUsageStatus[];
   readonly grouping: "threads" | "projects";
   readonly metric: "cost" | "tokens";
   readonly pending: boolean;
@@ -37,12 +47,25 @@ export function UsageTasks({
 }) {
   const gt = useGT();
   const locale = useLocale();
-  const allProjects = tasksByProject(tasks, metric);
-  const [projectKey, setProjectKey] = useState("");
+  const [modelFilter, setModelFilter] = useState({ key: "", label: "" });
+  const selectedModel = models.find((model) => modelKey(model) === modelFilter.key);
+  const modelTasks =
+    modelFilter.key === ""
+      ? tasks
+      : selectedModel === undefined
+        ? []
+        : mergeAnsweredUsage(
+            environments,
+            (bucket) =>
+              bucket.provider === selectedModel.provider && bucket.model === selectedModel.model,
+          ).tasks;
+  const allProjects = tasksByProject(modelTasks, metric);
+  const [projectFilter, setProjectFilter] = useState({ key: "", label: "" });
+  const projectKey = projectFilter.key;
   const selectedProject = allProjects.find((project) => project.key === projectKey);
-  const projects = selectedProject ? [selectedProject] : allProjects;
-  const roots =
-    grouping === "threads" ? rankRootTasks(selectedProject?.tasks ?? tasks, metric) : [];
+  const projects = projectKey === "" ? allProjects : selectedProject ? [selectedProject] : [];
+  const filteredTasks = projectKey === "" ? modelTasks : (selectedProject?.tasks ?? []);
+  const roots = grouping === "threads" ? rankRootTasks(filteredTasks, metric) : [];
   const grid =
     "grid grid-cols-[minmax(0,1fr)_5rem_3.5rem] items-center gap-2 border-b border-border/50 px-2 py-2 text-sm sm:grid-cols-[minmax(0,1fr)_7rem_5rem] sm:gap-3";
   const multipleEnvironments = new Set(tasks.map((task) => task.environmentId)).size > 1;
@@ -66,22 +89,55 @@ export function UsageTasks({
           <T>Update connected servers to include their task breakdown.</T>
         </p>
       )}
-      <label className="flex items-center gap-2 text-sm">
-        <T>Project</T>
-        <select
-          className="rounded border border-border bg-background px-2 py-1"
-          value={selectedProject?.key ?? ""}
-          onChange={(event) => setProjectKey(event.currentTarget.value)}
-        >
-          <option value="">{gt`All projects`}</option>
-          {allProjects.map((project) => (
-            <option key={project.key} value={project.key}>
-              {project.projectTitle ?? gt`Unattributed`}
-              {multipleEnvironments ? ` · ${project.environmentLabel}` : ""}
-            </option>
-          ))}
-        </select>
-      </label>
+      <div className="flex flex-wrap gap-x-4 gap-y-2">
+        <label className="flex min-w-0 items-center gap-2 text-sm">
+          <T>Project</T>
+          <select
+            className="rounded border border-border bg-background px-2 py-1"
+            value={projectKey}
+            onChange={({ currentTarget }) =>
+              setProjectFilter({
+                key: currentTarget.value,
+                label: currentTarget.selectedOptions.item(0)?.text ?? "",
+              })
+            }
+          >
+            <option value="">{gt`All projects`}</option>
+            {projectKey !== "" && selectedProject === undefined && (
+              <option value={projectKey}>{projectFilter.label}</option>
+            )}
+            {allProjects.map((project) => (
+              <option key={project.key} value={project.key}>
+                {project.projectTitle ?? gt`Unattributed`}
+                {multipleEnvironments ? ` · ${project.environmentLabel}` : ""}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label className="flex min-w-0 items-center gap-2 text-sm">
+          <T>Model</T>
+          <select
+            className="min-w-0 rounded border border-border bg-background px-2 py-1"
+            value={modelFilter.key}
+            onChange={({ currentTarget }) =>
+              setModelFilter({
+                key: currentTarget.value,
+                label: currentTarget.selectedOptions.item(0)?.text ?? "",
+              })
+            }
+          >
+            <option value="">{gt`All models`}</option>
+            {modelFilter.key !== "" && selectedModel === undefined && (
+              <option value={modelFilter.key}>{modelFilter.label}</option>
+            )}
+            {models.map((model) => (
+              <option key={modelKey(model)} value={modelKey(model)}>
+                {model.model} · {PROVIDER_PRESENTATION[model.provider].label}
+              </option>
+            ))}
+          </select>
+        </label>
+      </div>
       <div className="grid grid-cols-[minmax(0,1fr)_5rem_3.5rem] gap-2 border-b border-border px-2 py-2 text-xs text-muted-foreground sm:grid-cols-[minmax(0,1fr)_7rem_5rem] sm:gap-3">
         <span>{grouping === "threads" ? gt`Threads` : gt`Projects`}</span>
         <span className="text-right">

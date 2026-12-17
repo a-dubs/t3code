@@ -220,15 +220,14 @@ export function UsagePage() {
   const hiddenProviders = new Set(preferences.hiddenProviders);
   const { days: windowDays, window } = windowSelection;
   const isPast24Hours = windowDays === 1;
-  const usageWindow =
-    (breakdown === "threads" || breakdown === "projects") && !showingLimits
-      ? { ...window, includeTasks: true }
-      : window;
+  const includeTasks = (breakdown === "threads" || breakdown === "projects") && !showingLimits;
+  const usageWindow = includeTasks ? { ...window, includeTasks: true } : window;
   const {
     merged: answeredUsage,
     environments,
     selectedEnvironments,
     shown,
+    showingKept,
     isPartial,
     refresh,
   } = useUsage(usageWindow, selectedEnvironmentIds, hiddenProviders);
@@ -236,7 +235,6 @@ export function UsagePage() {
   const shownWindow = shown?.window ?? window;
   const shownHourly = shownWindow.resolution === "hour";
   const refreshingUsage = isRefreshing && !showingLimits;
-  const showingKept = shown !== null && shown.window !== usageWindow;
   const presentations = useAtomValue(environmentPresentations.presentationsAtom);
   const presentationsWithProviders = useAtomValue(
     environmentPresentations.presentationsWithProvidersAtom,
@@ -590,6 +588,7 @@ export function UsagePage() {
                 showingKept={showingKept}
                 metric={metric === "tokens" ? "tokens" : "cost"}
                 selectedEnvironments={selectedEnvironments}
+                shownEnvironments={shown?.environments ?? selectedEnvironments}
                 hiddenProviders={hiddenProviders}
                 refreshingUsage={refreshingUsage}
                 showChatGptSharing={showChatGptSharing}
@@ -640,6 +639,7 @@ function UsageOverview({
   showingKept,
   metric,
   selectedEnvironments,
+  shownEnvironments,
   hiddenProviders,
   refreshingUsage,
   showChatGptSharing,
@@ -655,6 +655,7 @@ function UsageOverview({
   readonly showingKept: boolean;
   readonly metric: "tokens" | "cost";
   readonly selectedEnvironments: readonly EnvironmentUsageStatus[];
+  readonly shownEnvironments: readonly EnvironmentUsageStatus[];
   readonly hiddenProviders: ReadonlySet<UsageProviderKind>;
   readonly refreshingUsage: boolean;
   readonly showChatGptSharing: boolean;
@@ -961,10 +962,12 @@ function UsageOverview({
 
         {breakdown === "threads" || breakdown === "projects" ? (
           <UsageTasks
-            tasks={merged.tasks}
+            tasks={showingKept ? [] : merged.tasks}
+            models={merged.models}
+            environments={showingKept ? [] : shownEnvironments}
             grouping={breakdown}
             metric={metric}
-            pending={loadingPartial}
+            pending={showingKept || loadingPartial}
             unsupported={selectedEnvironments.some(
               (environment) =>
                 environment.summary !== null && environment.summary.includesTasks !== true,

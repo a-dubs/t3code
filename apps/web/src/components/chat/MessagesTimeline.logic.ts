@@ -674,6 +674,7 @@ type MessagesTimelineRowContent =
       message: ChatMessage;
       projectedItem?: OrchestrationV2ProjectedTurnItem;
       showAssistantMeta: boolean;
+      showTurnCost?: true;
       /** The footer moved to an assistant-meta row below this run's trailing rows. */
       assistantMetaBelow?: boolean;
       suppressEmptyResponse?: boolean;
@@ -693,6 +694,7 @@ type MessagesTimelineRowContent =
       id: string;
       createdAt: string;
       message: ChatMessage;
+      showTurnCost?: true;
       showAssistantCopyButton: boolean;
       assistantCopyStreaming: boolean;
     }
@@ -2751,7 +2753,28 @@ export function deriveMessagesTimelineRows(
   const result = attachTrailingToolGroupsToAssistant(
     attachCreatedThreadSummaries(nextRows, timelineEntries, collapsedFoldMemberIds),
   );
+  const foldedRuns = new Set<RunId>();
+  const lastAssistantFooter = new Map<RunId, string>();
+  for (const row of result) {
+    if (row.kind === "turn-fold") foldedRuns.add(row.runId);
+    if (
+      (row.kind === "assistant-meta" ||
+        (row.kind === "message" && row.message.role === "assistant" && row.showAssistantMeta)) &&
+      !row.message.streaming &&
+      row.message.runId
+    ) {
+      lastAssistantFooter.set(row.message.runId, row.id);
+    }
+  }
   return result.map((row, index) => {
+    if (
+      (row.kind === "message" || row.kind === "assistant-meta") &&
+      row.message.runId &&
+      !foldedRuns.has(row.message.runId) &&
+      lastAssistantFooter.get(row.message.runId) === row.id
+    ) {
+      return { ...row, showTurnCost: true };
+    }
     if (timelineRowIsWorkLog(row) && timelineRowIsWorkLog(result[index + 1])) {
       return { ...row, continuesWorkLog: true };
     }
@@ -3123,6 +3146,7 @@ function isRowUnchanged(a: MessagesTimelineRow, b: MessagesTimelineRow): boolean
         a.createdAt === bm.createdAt &&
         a.projectedItem === bm.projectedItem &&
         a.message === bm.message &&
+        a.showTurnCost === bm.showTurnCost &&
         a.showAssistantCopyButton === bm.showAssistantCopyButton &&
         a.assistantCopyStreaming === bm.assistantCopyStreaming
       );
@@ -3239,6 +3263,7 @@ function isRowUnchanged(a: MessagesTimelineRow, b: MessagesTimelineRow): boolean
         a.message === bm.message &&
         a.projectedItem === bm.projectedItem &&
         a.showAssistantMeta === bm.showAssistantMeta &&
+        a.showTurnCost === bm.showTurnCost &&
         a.assistantMetaBelow === bm.assistantMetaBelow &&
         a.suppressEmptyResponse === bm.suppressEmptyResponse &&
         a.showAssistantCopyButton === bm.showAssistantCopyButton &&

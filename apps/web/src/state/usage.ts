@@ -112,6 +112,7 @@ export interface UsageView {
     readonly merged: MergedUsage;
     readonly environments: readonly EnvironmentUsageStatus[];
   } | null;
+  readonly showingKept: boolean;
   readonly isPartial: boolean;
   readonly refresh: (input?: UsageSummaryInput) => Promise<void>;
 }
@@ -248,6 +249,7 @@ export function useUsage(
 
   const [lastAnswered, setLastAnswered] = useState<
     | (NonNullable<UsageView["shown"]> & {
+        readonly windowKey: string;
         readonly selection: typeof selectedEnvironmentIds;
         readonly hidden: typeof hiddenProviders;
       })
@@ -256,12 +258,13 @@ export function useUsage(
   if (
     answeredCount > 0 &&
     (lastAnswered?.merged !== merged ||
-      lastAnswered.window !== input ||
+      lastAnswered.windowKey !== windowKey ||
       !sameSet(lastAnswered.selection, selectedEnvironmentIds) ||
       !sameSet(lastAnswered.hidden, hiddenProviders))
   ) {
     setLastAnswered({
       window: input,
+      windowKey,
       merged,
       environments: selectedEnvironments,
       selection: selectedEnvironmentIds,
@@ -283,6 +286,7 @@ export function useUsage(
     selectedEnvironments,
     isPending,
     shown,
+    showingKept: isPending && kept !== null && kept.windowKey !== windowKey,
     isPartial: answeredCount > 0 && stillReporting > 0,
     refresh,
   };

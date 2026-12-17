@@ -410,6 +410,11 @@ interface Contribution {
   record: UsageRecord;
   /** Null when the first copy fell outside the window. */
   readonly bucket: MutableBucket | null;
+  readonly attribution?: {
+    readonly taskId: string | undefined;
+    readonly source: string;
+    ambiguous: boolean;
+  };
 }
 
 /** Deduplicates across the whole scan; Claude copies records into resumed/forked transcripts. */
@@ -456,6 +461,12 @@ export class UsageAggregator {
       if (held !== undefined) {
         this.#duplicatesDropped += 1;
         if (held.bucket !== null) {
+          if (
+            held.attribution !== undefined &&
+            held.attribution.taskId !== this.#options.taskForRecord?.(record)?.threadId
+          ) {
+            held.attribution.ambiguous = true;
+          }
           held.record =
             record.provider === "grok"
               ? smallestGrokCopy(held.record, record)
@@ -465,15 +476,25 @@ export class UsageAggregator {
       }
     }
 
-    const bucket = this.#placeInWindow(record, sourcePath ?? "");
-    if (record.dedupeKey !== null) this.#seen.set(record.dedupeKey, { record, bucket });
+    const source = sourcePath ?? "";
+    const task = this.#options.taskForRecord?.(record);
+    if (task !== undefined) this.#tasks.set(task.threadId, task);
+    const bucket = this.#placeInWindow(record, source, task?.threadId);
+    if (record.dedupeKey !== null) {
+      this.#seen.set(record.dedupeKey, {
+        record,
+        bucket,
+        ...(this.#options.taskForRecord === undefined
+          ? {}
+          : { attribution: { taskId: task?.threadId, source, ambiguous: false } }),
+      });
+    }
     if (bucket === null) {
       this.#outOfWindow += 1;
       return false;
     }
     // Keyed usage is counted in finish(), once all its copies are merged.
     if (record.dedupeKey === null) this.#accumulate(bucket, record);
-    if (record.sessionId.length > 0) bucket.sessions.add(record.sessionId);
     return true;
   }
 
@@ -501,7 +522,7 @@ export class UsageAggregator {
     return true;
   }
 
-  #placeInWindow(record: UsageRecord, source: string): MutableBucket | null {
+  #placeInWindow(record: UsageRecord, source: string, taskId?: string): MutableBucket | null {
     if (
       this.#hourlyWindow !== null &&
       (record.timestampMs < this.#hourlyWindow.sinceTimeMs ||
@@ -523,13 +544,12 @@ export class UsageAggregator {
       this.#hourlyWindow === null
         ? -1
         : Math.floor((record.timestampMs - this.#hourlyWindow.sinceTimeMs) / HOUR_MS);
-    const task = this.#options.taskForRecord?.(record);
-    if (task !== undefined) this.#tasks.set(task.threadId, task);
-    return this.#bucketFor(day, hourIndex, record.provider, record.model, source, task?.threadId);
+    return this.#bucketFor(day, hourIndex, record.provider, record.model, source, taskId);
   }
 
   #accumulate(bucket: MutableBucket, record: UsageRecord): void {
     accumulateRecord(bucket, record, this.#options.rates, this.#options.priceOverrides);
+    if (record.sessionId.length > 0) bucket.sessions.add(record.sessionId);
   }
 
   // Time-ordered records usually reuse the previous bucket; avoid rebuilding its key.
@@ -580,12 +600,17 @@ export class UsageAggregator {
   }
 
   finish(): AggregateResult {
-    for (const { record, bucket } of this.#seen.values()) {
-      if (bucket !== null) this.#accumulate(bucket, record);
+    for (const { record, bucket, attribution } of this.#seen.values()) {
+      if (bucket === null) continue;
+      const destination = attribution?.ambiguous
+        ? this.#placeInWindow(record, attribution.source)
+        : bucket;
+      if (destination !== null) this.#accumulate(destination, record);
     }
     this.#seen.clear();
     const buckets: UsageBucket[] = [];
     for (const [key, bucket] of this.#buckets) {
+      if (bucket.records === 0) continue;
       const [day = "", hourStart = "", provider = ""] = key.split("\u0000", 3);
       const modelStart = day.length + hourStart.length + provider.length + 3;
       const taskSeparator = key.lastIndexOf("\u0000");

@@ -12200,7 +12200,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         >`
           SELECT
             turns.status,
-            runs.run_id AS "runId",
+            CASE WHEN runs.status IS NOT 'rolled_back' THEN runs.run_id END AS "runId",
             provider_threads.driver,
             json_extract(turns.payload_json, '$.model') AS model,
             json_extract(runs.payload_json, '$.modelSelection.model') AS "fallbackModel",
@@ -12217,7 +12217,6 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           WHERE turns.thread_id = ${threadId}
             AND json_valid(turns.payload_json)
             AND json_extract(turns.payload_json, '$.promptDropped') IS NULL
-            AND runs.status IS NOT 'rolled_back'
         `;
         return rows.map((row): ProjectionTurnUsage => ({
           ...row,

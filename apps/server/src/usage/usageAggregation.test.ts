@@ -72,7 +72,7 @@ function aggregate(
 }
 
 describe("UsageAggregator", () => {
-  it("keeps task buckets separate without counting a copied request twice", () => {
+  it("counts a copied request once and leaves conflicting task bindings unattributed", () => {
     const tasks = ["a", "b"].map((id) => ({
       threadId: ThreadId.make(id),
       title: id,
@@ -95,9 +95,8 @@ describe("UsageAggregator", () => {
     expect(
       result.buckets.map((bucket) => [bucket.sourcePath, bucket.task?.threadId, bucket.records]),
     ).toEqual([
-      ["/claude", "a", 1],
       ["/claude", "b", 1],
-      ["/claude", undefined, 1],
+      ["/claude", undefined, 2],
     ]);
   });
 
