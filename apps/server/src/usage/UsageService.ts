@@ -2630,6 +2630,7 @@ function computeUsageSummaryRevision(input: UsageSummaryInput, buckets: unknown)
         input.sinceTime ?? null,
         input.untilTime ?? null,
         input.modelFilter ?? null,
+        input.includeTasks === true,
         buckets,
       ]),
     )

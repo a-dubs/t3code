@@ -1,5 +1,4 @@
 import {
-  AuthDiagnosticsReadScope,
   type EditorId,
   type EnvironmentId,
   type ProjectId,
@@ -44,7 +43,6 @@ import {
 import { ThreadDetailsBlocks } from "./ThreadDetailsBlocks";
 import { useClientSettings } from "../../hooks/useSettings";
 import { useProject, useServerConfigs } from "../../state/entities";
-import { useEnvironmentScope } from "../../state/session";
 import { filesystemEnvironment } from "../../state/filesystem";
 import { useEnvironmentQuery } from "../../state/query";
 import { ThreadDetailsThreadIssueRows } from "./ThreadDetailsIssueRows";
@@ -107,10 +105,6 @@ interface ThreadDetailsPanelProps extends Pick<
 export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
   const visible = useClientSettings(resolveThreadDetailsVisibility);
   const order = useClientSettings(resolveThreadDetailsOrder);
-  const canReadUsage = useEnvironmentScope(
-    visible.tokens ? props.environmentId : null,
-    AuthDiagnosticsReadScope,
-  );
   const [menuPosition, setMenuPosition] = useState<{ x: number; y: number } | null>(null);
   const t3File = useT3ProjectFileState(
     props.environmentId,
@@ -330,11 +324,7 @@ export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
               <ThreadDetailsContext usage={props.usage.contextWindow} />
             ) : null,
           tokens:
-            visible.tokens &&
-            props.isServerThread &&
-            !props.draftId &&
-            canReadUsage &&
-            serverConfig?.environment.capabilities.threadUsageCost === true ? (
+            visible.tokens && props.isServerThread && !props.draftId ? (
               <ThreadDetailsTokens environmentId={props.environmentId} threadId={props.threadId} />
             ) : null,
           machineLoad: visible.machineLoad ? (

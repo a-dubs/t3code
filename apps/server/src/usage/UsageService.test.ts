@@ -3169,6 +3169,14 @@ describe("UsageService", () => {
           assert.isUndefined(first.notModified);
           assert.isAbove(first.buckets.length, 0);
 
+          const detailed = yield* service.readSummary({
+            ...WINDOW,
+            includeTasks: true,
+            ifRevision: first.revision,
+          });
+          assert.isUndefined(detailed.notModified);
+          assert.notStrictEqual(detailed.revision, first.revision);
+
           const unchanged = yield* service.readSummary({
             ...WINDOW,
             ifRevision: first.revision,

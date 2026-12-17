@@ -3,8 +3,7 @@ import { formatCount, formatPercent, formatTokens, formatUsd } from "@t3tools/sh
 import { useGT } from "gt-react";
 
 import { useFormattingLocale } from "../../i18n/I18nProvider";
-import { orchestrationEnvironment } from "../../state/orchestration";
-import { useEnvironmentQueryData } from "../../state/query";
+import { useThreadUsageCost } from "./useThreadUsageCost";
 import { ThreadDetailsSection } from "./ThreadDetailsSection";
 import { UsageRow } from "./ThreadDetailsUsage";
 
@@ -17,9 +16,7 @@ export function ThreadDetailsTokens({
 }) {
   const gt = useGT();
   const locale = useFormattingLocale();
-  const cost = useEnvironmentQueryData(
-    orchestrationEnvironment.threadUsageCost({ environmentId, input: { threadId } }),
-  );
+  const cost = useThreadUsageCost({ environmentId, threadId }, "thread");
   if (cost === null) return null;
   const { totals, categoryCostUsd: category } = cost;
   const input = totals.uncachedInputTokens + totals.cachedInputTokens + totals.cacheCreationTokens;
@@ -47,9 +44,9 @@ export function ThreadDetailsTokens({
       amount: usd === undefined ? "" : price(usd),
     }));
   const notes: string[] = [gt`Estimated API cost`];
-  if (cost.directCostUsd != null && cost.costUsd != null) {
+  if (cost.directCostUsd != null && cost.costUsd != null && cost.costUsd > cost.directCostUsd) {
     notes.push(
-      gt`Includes ${{ cost: price(Math.max(0, cost.costUsd - cost.directCostUsd)) }} for delegated threads`,
+      gt`Includes ${{ cost: price(cost.costUsd - cost.directCostUsd) }} for delegated threads`,
     );
   }
   if (totals.reasoningTokens > 0) {

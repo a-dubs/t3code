@@ -1,8 +1,6 @@
 import { formatUsd } from "@t3tools/shared/usageFormat";
-import { orchestrationEnvironment } from "../../state/orchestration";
-import { useEnvironmentQueryData } from "../../state/query";
+import { useThreadUsageCost } from "./useThreadUsageCost";
 import { useFormattingLocale } from "../../i18n/I18nProvider";
-import { useClientSettings } from "../../hooks/useSettings";
 import { ReadAloudButton, toastReadAloudError } from "./ReadAloudButton";
 import {
   clearReadAloudHover,
@@ -286,17 +284,9 @@ function AssistantMessageMeta({
 
 export function TurnCost({ runId }: { readonly runId: string }) {
   const { threadRef } = use(TimelineRowCtx);
-  const enabled = useClientSettings((settings) => settings.threadDetailsItems.turnCost === true);
   const gt = useGT();
   const locale = useFormattingLocale();
-  const cost = useEnvironmentQueryData(
-    enabled && threadRef
-      ? orchestrationEnvironment.threadUsageCost({
-          environmentId: threadRef.environmentId,
-          input: { threadId: threadRef.threadId, includeTurns: true },
-        })
-      : null,
-  );
+  const cost = useThreadUsageCost(threadRef, "turn");
   const turn = cost?.turns?.find((item) => item.runId === runId);
   if (!turn) return null;
   const amount =

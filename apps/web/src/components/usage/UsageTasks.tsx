@@ -7,6 +7,7 @@ import { ChevronRightIcon, FolderIcon } from "lucide-react";
 import { T, useGT, useLocale } from "gt-react";
 
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "../ui/collapsible";
+import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { ProjectFavicon } from "../ProjectFavicon";
 import { useProject } from "../../state/entities";
 import { mergeAnsweredUsage, type EnvironmentUsageStatus } from "../../state/usage";
@@ -25,6 +26,46 @@ function UsageProjectIcon({ entry }: { readonly entry: TaskTotals }) {
     <ProjectFavicon project={project} className="size-4" defer />
   ) : (
     <FolderIcon className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+  );
+}
+
+type FilterOption = { key: string; label: string };
+
+function UsageFilter({
+  label,
+  value,
+  options,
+  onChange,
+}: {
+  readonly label: string;
+  readonly value: FilterOption;
+  readonly options: readonly FilterOption[];
+  readonly onChange: (option: FilterOption) => void;
+}) {
+  const selected = options.find((option) => option.key === value.key);
+  const items = selected ? options : [...options, value];
+  return (
+    <div className="flex min-w-0 items-center gap-2 text-sm">
+      {label}
+      <Select
+        value={value.key}
+        onValueChange={(key) => {
+          const option = items.find((item) => item.key === key);
+          if (option) onChange(option);
+        }}
+      >
+        <SelectTrigger aria-label={label} size="sm" className="w-auto min-w-0">
+          <SelectValue>{(selected ?? value).label}</SelectValue>
+        </SelectTrigger>
+        <SelectPopup align="start" alignItemWithTrigger={false}>
+          {items.map((item) => (
+            <SelectItem key={item.key} value={item.key}>
+              {item.label}
+            </SelectItem>
+          ))}
+        </SelectPopup>
+      </Select>
+    </div>
   );
 }
 
@@ -96,74 +137,52 @@ export function UsageTasks({
       </p>
       {unsupported && !pending && (
         <p className="text-xs text-muted-foreground">
-          <T>Update connected servers to include their task breakdown.</T>
+          <T>Thread and project details are unavailable for some environments.</T>
         </p>
       )}
       <div className="flex flex-wrap gap-x-4 gap-y-2">
-        <label className="flex min-w-0 items-center gap-2 text-sm">
-          <T>Project</T>
-          <select
-            className="rounded border border-border bg-background px-2 py-1"
-            value={projectKey}
-            onChange={({ currentTarget }) =>
-              setProjectFilter({
-                key: currentTarget.value,
-                label: currentTarget.selectedOptions.item(0)?.text ?? "",
-              })
-            }
-          >
-            <option value="">{gt`All projects`}</option>
-            {projectKey !== "" && selectedProject === undefined && (
-              <option value={projectKey}>{projectFilter.label}</option>
-            )}
-            {allProjects.map((project) => (
-              <option key={project.key} value={project.key}>
-                {project.projectTitle ?? gt`Unattributed`}
-                {multipleEnvironments ? ` · ${project.environmentLabel}` : ""}
-              </option>
-            ))}
-          </select>
-        </label>
-        <label className="flex min-w-0 items-center gap-2 text-sm">
-          <T>Model</T>
-          <select
-            className="min-w-0 rounded border border-border bg-background px-2 py-1"
-            value={modelFilter.key}
-            onChange={({ currentTarget }) => {
-              setEffort("");
-              setModelFilter({
-                key: currentTarget.value,
-                label: currentTarget.selectedOptions.item(0)?.text ?? "",
-              });
-            }}
-          >
-            <option value="">{gt`All models`}</option>
-            {modelFilter.key !== "" && selectedModel === undefined && (
-              <option value={modelFilter.key}>{modelFilter.label}</option>
-            )}
-            {Array.from(modelOptions.values(), (model) => (
-              <option key={modelKey(model)} value={modelKey(model)}>
-                {model.model} · {PROVIDER_PRESENTATION[model.provider].label}
-              </option>
-            ))}
-          </select>
-        </label>
+        <UsageFilter
+          label={gt`Project`}
+          value={projectFilter}
+          onChange={setProjectFilter}
+          options={[
+            { key: "", label: gt`All projects` },
+            ...allProjects.map((project) => ({
+              key: project.key,
+              label:
+                (project.projectTitle ?? gt`Unattributed`) +
+                (multipleEnvironments ? ` · ${project.environmentLabel}` : ""),
+            })),
+          ]}
+        />
+        <UsageFilter
+          label={gt`Model`}
+          value={modelFilter}
+          onChange={(model) => {
+            setEffort("");
+            setModelFilter(model);
+          }}
+          options={[
+            { key: "", label: gt`All models` },
+            ...Array.from(modelOptions.values(), (model) => ({
+              key: modelKey(model),
+              label: `${model.model} · ${PROVIDER_PRESENTATION[model.provider].label}`,
+            })),
+          ]}
+        />
         {modelFilter.key !== "" && (
-          <label className="flex min-w-0 items-center gap-2 text-sm">
-            <T>Reasoning</T>
-            <select
-              className="min-w-0 rounded border border-border bg-background px-2 py-1"
-              value={effort}
-              onChange={(event) => setEffort(event.currentTarget.value)}
-            >
-              <option value="">{gt`All`}</option>
-              {Array.from(levels, (level) => (
-                <option key={level} value={level}>
-                  {level === "unknown" ? gt`Unknown` : level}
-                </option>
-              ))}
-            </select>
-          </label>
+          <UsageFilter
+            label={gt`Reasoning`}
+            value={{ key: effort, label: effort }}
+            onChange={(option) => setEffort(option.key)}
+            options={[
+              { key: "", label: gt`All` },
+              ...Array.from(levels, (level) => ({
+                key: level,
+                label: level === "unknown" ? gt`Unknown` : level,
+              })),
+            ]}
+          />
         )}
       </div>
       <div className="grid grid-cols-[minmax(0,1fr)_5rem_3.5rem] gap-2 border-b border-border px-2 py-2 text-xs text-muted-foreground sm:grid-cols-[minmax(0,1fr)_7rem_5rem] sm:gap-3">
@@ -198,7 +217,7 @@ export function UsageTasks({
                     </summary>
                     {children.map((child) => (
                       <div key={child.task?.threadId} className="truncate">
-                        {child.task?.title} · {cost(child)}
+                        {child.task?.title || gt`Untitled task`} · {cost(child)}
                       </div>
                     ))}
                   </details>

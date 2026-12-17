@@ -2,6 +2,7 @@ import { useAtomValue } from "@effect/atom-react";
 import {
   AuthProvidersManageScope,
   AuthDiagnosticsReadScope,
+  AuthOrchestrationReadScope,
   USAGE_CONTRACT_VERSION,
   type EnvironmentId,
   type UsageBucket,
@@ -74,6 +75,7 @@ const usageByWindowAtom = Atom.family((windowKey: string) =>
           input: usageSummaryInput(
             input,
             get(serverEnvironment.usageModelFilterAtom(environmentId)),
+            sessionHasScope(sessionResult, AuthOrchestrationReadScope),
           ),
         }),
       );
@@ -240,6 +242,7 @@ export function useUsage(
       registry: appAtomRegistry,
       server: serverEnvironment,
       presentations: environmentPresentations,
+      canReadTasks: (id) => readEnvironmentScope(id, AuthOrchestrationReadScope),
       environmentIds: selectedEnvironments
         .filter(
           (environment) =>
