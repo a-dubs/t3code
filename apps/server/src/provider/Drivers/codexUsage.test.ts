@@ -148,8 +148,8 @@ describe("parseCodexLine", () => {
     const state = initialCodexScanState();
     const line = (type: string, time: string, payload: Record<string, unknown>) =>
       JSON.stringify({ type, timestamp: `2026-11-0${time}Z`, payload });
-    const context = (time: string, turn_id: string, model: string) =>
-      line("turn_context", time, { turn_id, model });
+    const context = (time: string, turn_id: string, model: string, effort?: string) =>
+      line("turn_context", time, { turn_id, model, effort });
     const tier = (time: string, service_tier: string) =>
       line("event_msg", time, {
         type: "thread_settings_applied",
@@ -163,14 +163,14 @@ describe("parseCodexLine", () => {
       });
     const parsed = [
       line("session_meta", "1T23:59:50", { id: "session-a", model_provider: "openai" }),
-      context("1T23:59:50", "turn-1", "gpt-6-sol"),
+      context("1T23:59:50", "turn-1", "gpt-6-sol", "medium"),
       request("1T23:59:51", counters(100, 20)),
       snapshot("1T23:59:52", counters(100, 20), counters(100, 20)),
       // One interrupted turn whose requests straddle midnight.
       request("1T23:59:59", counters(150, 10)),
       request("2T00:00:01", counters(50, 5)),
       tier("2T00:00:02", "priority"),
-      context("2T00:00:02", "turn-2", "gpt-6-astra"),
+      context("2T00:00:02", "turn-2", "gpt-6-astra", "xhigh"),
       request("2T00:00:03", counters(50, 5)),
       request("2T00:00:04", counters(30, 5)),
       tier("2T00:00:05", "default"),
@@ -179,6 +179,14 @@ describe("parseCodexLine", () => {
       snapshot("2T00:00:07", counters(200, 30), counters(580, 75)),
     ].flatMap((value) => parseCodexRecords(value, state));
 
+    expect(parsed.map((record) => record.reasoningEffort)).toEqual([
+      "medium",
+      "medium",
+      "medium",
+      "xhigh",
+      "xhigh",
+      undefined,
+    ]);
     const at = (time: string) => Date.parse(`2026-11-0${time}Z`);
     expect(
       parsed.map((record) => ({

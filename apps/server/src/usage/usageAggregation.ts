@@ -59,6 +59,7 @@ const QUARTER_HOUR_MS = 15 * 60 * 1000;
 const HOUR_MS = 60 * 60 * 1000;
 
 interface MutableBucket {
+  readonly reasoningEffort?: string;
   totals: { -readonly [K in keyof UsageTokenTotals]: number };
   costUsd: number;
   cacheSavingsUsd: number;
@@ -188,6 +189,7 @@ export function canonicalModelFilter(
 }
 
 export interface PreAggregatedDayBucket {
+  readonly reasoningEffort?: string;
   readonly day: UsageDay;
   readonly provider: UsageRecord["provider"];
   readonly model: string;
@@ -241,7 +243,7 @@ export function preAggregateFileRecords(
     rawDays.add(day);
     if (!keepsUsageRecord(options.modelFilter, input)) continue;
     const record = applyModelAlias(input, options);
-    const key = `${day}\u0000${record.provider}\u0000${record.model}`;
+    const key = `${day}\u0000${record.provider}\u0000${record.reasoningEffort ?? ""}\u0000${record.model}`;
     let entry = buckets.get(key);
     if (entry === undefined) {
       entry = {
@@ -249,6 +251,7 @@ export function preAggregateFileRecords(
         provider: record.provider,
         model: record.model,
         bucket: {
+          ...(record.reasoningEffort ? { reasoningEffort: record.reasoningEffort } : {}),
           totals: { ...EMPTY_TOTALS },
           costUsd: 0,
           cacheSavingsUsd: 0,
@@ -274,6 +277,7 @@ export function preAggregateFileRecords(
       day,
       provider,
       model,
+      ...(bucket.reasoningEffort ? { reasoningEffort: bucket.reasoningEffort } : {}),
       totals: { ...bucket.totals },
       costUsd: bucket.costUsd,
       cacheSavingsUsd: bucket.cacheSavingsUsd,
@@ -506,7 +510,15 @@ export class UsageAggregator {
     ) {
       return false;
     }
-    const bucket = this.#bucketFor(entry.day, -1, entry.provider, entry.model, sourcePath ?? "");
+    const bucket = this.#bucketFor(
+      entry.day,
+      -1,
+      entry.provider,
+      entry.model,
+      sourcePath ?? "",
+      "",
+      entry.reasoningEffort,
+    );
     addTokenTotals(bucket.totals, entry.totals);
     bucket.costUsd += entry.costUsd;
     bucket.categoryCostUsd = addCategoryCost(bucket.categoryCostUsd, entry.categoryCostUsd);
@@ -544,7 +556,15 @@ export class UsageAggregator {
       this.#hourlyWindow === null
         ? -1
         : Math.floor((record.timestampMs - this.#hourlyWindow.sinceTimeMs) / HOUR_MS);
-    return this.#bucketFor(day, hourIndex, record.provider, record.model, source, taskId);
+    return this.#bucketFor(
+      day,
+      hourIndex,
+      record.provider,
+      record.model,
+      source,
+      taskId,
+      record.reasoningEffort,
+    );
   }
 
   #accumulate(bucket: MutableBucket, record: UsageRecord): void {
@@ -560,6 +580,7 @@ export class UsageAggregator {
     model: string,
     source: string,
     taskId = "",
+    reasoningEffort?: string,
   ): MutableBucket {
     const last = this.#lastBucket;
     if (
@@ -569,17 +590,19 @@ export class UsageAggregator {
       last.provider === provider &&
       last.model === model &&
       last.source === source &&
-      last.taskId === taskId
+      last.taskId === taskId &&
+      last.bucket.reasoningEffort === reasoningEffort
     ) {
       return last.bucket;
     }
     const window = this.#hourlyWindow;
     const hourStart =
       window === null ? "" : new Date(window.sinceTimeMs + hourIndex * HOUR_MS).toISOString();
-    const key = `${day}\u0000${hourStart}\u0000${provider}\u0000${model}\u0000${source}\u0000${taskId}`;
+    const key = `${day}\u0000${hourStart}\u0000${provider}\u0000${reasoningEffort ?? ""}\u0000${model}\u0000${source}\u0000${taskId}`;
     let bucket = this.#buckets.get(key);
     if (bucket === undefined) {
       bucket = {
+        ...(reasoningEffort ? { reasoningEffort } : {}),
         totals: { ...EMPTY_TOTALS },
         costUsd: 0,
         cacheSavingsUsd: 0,
@@ -612,7 +635,8 @@ export class UsageAggregator {
     for (const [key, bucket] of this.#buckets) {
       if (bucket.records === 0) continue;
       const [day = "", hourStart = "", provider = ""] = key.split("\u0000", 3);
-      const modelStart = day.length + hourStart.length + provider.length + 3;
+      const modelStart =
+        day.length + hourStart.length + provider.length + (bucket.reasoningEffort?.length ?? 0) + 4;
       const taskSeparator = key.lastIndexOf("\u0000");
       const sourceSeparator = key.lastIndexOf("\u0000", taskSeparator - 1);
       const model = key.slice(modelStart, sourceSeparator);
@@ -629,6 +653,7 @@ export class UsageAggregator {
         model,
         ...(sourcePath === "" ? {} : { sourcePath }),
         ...(task === undefined ? {} : { task }),
+        ...(bucket.reasoningEffort ? { reasoningEffort: bucket.reasoningEffort } : {}),
         totals: { ...bucket.totals },
         costUsd: bucket.costUsd,
         cacheSavingsUsd: bucket.cacheSavingsUsd,

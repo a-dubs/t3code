@@ -37,6 +37,7 @@ export interface ProviderTotals {
 }
 
 export interface ModelTotals {
+  readonly reasoningEffort?: string | null;
   readonly model: string;
   readonly provider: UsageProviderKind;
   readonly costUsd: number;
@@ -343,6 +344,7 @@ const EMPTY_MERGED: MergedUsage = {
 export function mergeUsage(
   environments: readonly EnvironmentUsage[],
   expectedContractVersion: number,
+  splitReasoning = false,
 ): MergedUsage {
   if (environments.length === 0) return EMPTY_MERGED;
 
@@ -400,6 +402,8 @@ export function mergeUsage(
   const modelAccumulator = new Map<
     string,
     {
+      model: string;
+      reasoningEffort?: string | null;
       provider: UsageProviderKind;
       costUsd: number;
       totalTokens: number;
@@ -505,8 +509,11 @@ export function mergeUsage(
       provider.records += bucket.records;
       providerAccumulator.set(bucket.provider, provider);
 
-      const modelKey = `${bucket.provider} ${bucket.model}`;
+      const reasoningEffort = splitReasoning ? (bucket.reasoningEffort ?? null) : undefined;
+      const modelKey = JSON.stringify([bucket.provider, bucket.model, reasoningEffort]);
       const model = modelAccumulator.get(modelKey) ?? {
+        model: bucket.model,
+        ...(reasoningEffort === undefined ? {} : { reasoningEffort }),
         provider: bucket.provider,
         costUsd: 0,
         totalTokens: 0,
@@ -588,9 +595,10 @@ export function mergeUsage(
     }))
     .sort((a, b) => b.costUsd - a.costUsd);
 
-  const models: ModelTotals[] = [...modelAccumulator.entries()]
-    .map(([key, totals]) => ({
-      model: key.slice(key.indexOf(" ") + 1),
+  const models: ModelTotals[] = [...modelAccumulator.values()]
+    .map((totals) => ({
+      model: totals.model,
+      ...(totals.reasoningEffort === undefined ? {} : { reasoningEffort: totals.reasoningEffort }),
       provider: totals.provider,
       costUsd: totals.costUsd,
       totalTokens: totals.totalTokens,

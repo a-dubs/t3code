@@ -73,6 +73,7 @@ export const UsageBucket = Schema.Struct({
   hourStart: Schema.optional(TrimmedNonEmptyString),
   provider: UsageProviderKind,
   model: TrimmedNonEmptyString,
+  reasoningEffort: Schema.optionalKey(TrimmedNonEmptyString),
   sourcePath: Schema.optional(NonBlankString),
   task: Schema.optional(UsageTask),
   totals: UsageTokenTotals,

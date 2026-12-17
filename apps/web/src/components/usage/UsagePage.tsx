@@ -90,6 +90,7 @@ import { UsagePriceOverrides } from "./UsagePriceOverrides";
 import { UsageProviderChart } from "./UsageProviderChart";
 import { SpeedPremium, UsageModelDialog } from "./UsageModelDialog";
 import { UsageShareBar } from "./UsageShareBar";
+import { Checkbox } from "../ui/checkbox";
 import { UsageTasks } from "./UsageTasks";
 import {
   breakdownHourLabel,
@@ -155,6 +156,10 @@ function selectUsageModel(key: string | null): void {
   appAtomRegistry.set(selectedUsageModelKeyAtom, key);
 }
 
+function usageModelKey(model: MergedUsage["models"][number]) {
+  return JSON.stringify([model.provider, model.model, model.reasoningEffort]);
+}
+
 function UsageModelDialogHost({
   models,
   onSetPrice,
@@ -169,7 +174,7 @@ function UsageModelDialogHost({
   const model =
     selectedKey === null
       ? undefined
-      : models.find((candidate) => `${candidate.provider}:${candidate.model}` === selectedKey);
+      : models.find((candidate) => usageModelKey(candidate) === selectedKey);
   if (model === undefined) return null;
   return (
     <UsageModelDialog
@@ -230,7 +235,12 @@ export function UsagePage() {
     showingKept,
     isPartial,
     refresh,
-  } = useUsage(usageWindow, selectedEnvironmentIds, hiddenProviders);
+  } = useUsage(
+    usageWindow,
+    selectedEnvironmentIds,
+    hiddenProviders,
+    includeTasks || !preferences.groupReasoning,
+  );
   const merged = shown?.merged ?? answeredUsage;
   const shownWindow = shown?.window ?? window;
   const shownHourly = shownWindow.resolution === "hour";
@@ -580,6 +590,8 @@ export function UsagePage() {
               <UsageOverview
                 breakdown={breakdown}
                 onBreakdownChange={setBreakdown}
+                groupReasoning={preferences.groupReasoning ?? false}
+                onGroupReasoningChange={(groupReasoning) => updatePreferences({ groupReasoning })}
                 merged={merged}
                 shownWindow={shownWindow}
                 hour12={hour12}
@@ -631,6 +643,8 @@ export function UsagePage() {
 function UsageOverview({
   breakdown,
   onBreakdownChange,
+  groupReasoning,
+  onGroupReasoningChange,
   merged,
   shownWindow,
   hour12,
@@ -646,6 +660,8 @@ function UsageOverview({
   onSelectModel,
 }: {
   readonly breakdown: "model" | "time" | "threads" | "projects";
+  readonly groupReasoning: boolean;
+  readonly onGroupReasoningChange: (value: boolean) => void;
   readonly onBreakdownChange: (value: "model" | "time" | "threads" | "projects") => void;
   readonly merged: MergedUsage;
   readonly shownWindow: UsageSummaryInput;
@@ -960,6 +976,12 @@ function UsageOverview({
           </ToggleGroup>
         </div>
 
+        {breakdown === "model" && (
+          <label className="flex items-center gap-2 self-start text-sm">
+            <Checkbox checked={groupReasoning} onCheckedChange={onGroupReasoningChange} />
+            <T>Group reasoning levels</T>
+          </label>
+        )}
         {breakdown === "threads" || breakdown === "projects" ? (
           <UsageTasks
             tasks={showingKept ? [] : merged.tasks}
@@ -1001,7 +1023,7 @@ function UsageOverview({
                 </tr>
               ) : (
                 breakdownModels.map((model, index) => {
-                  const key = `${model.provider}:${model.model}`;
+                  const key = usageModelKey(model);
                   const value = metric === "tokens" ? model.totalTokens : model.costUsd;
                   const hasBar = value > 0 && breakdownPeak > 0;
                   const share = modelShare(model, metric === "tokens" ? "tokens" : "cost");
@@ -1023,6 +1045,11 @@ function UsageOverview({
                         >
                           <ProviderMark provider={model.provider} className="size-3.5" />
                           {model.model}
+                          {model.reasoningEffort !== undefined && (
+                            <span className="text-xs text-muted-foreground">
+                              {model.reasoningEffort ?? gt`Unknown`}
+                            </span>
+                          )}
                         </button>
                         {hasBar ? (
                           <div aria-hidden className={cn("mt-1.5 h-0.5 max-w-48", rowFigures)}>

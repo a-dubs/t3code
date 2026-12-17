@@ -131,6 +131,7 @@ describe("scan cache round trip", () => {
         sessionId: "session-c",
         dedupeKey: null,
       }),
+      reasoningEffort: "high",
       unresolvedServiceTierTurnId: "native-turn",
     };
     const pendingTail = { ...pending, unresolvedServiceTierTurnId: "native-tail" };
@@ -271,7 +272,7 @@ describe("scan cache round trip", () => {
     },
   );
 
-  it.each([14, 18])("re-parses v%s Codex entries for request-level models", (version) => {
+  it.each([14, 18, 19])("re-parses v%s Codex entries for request-level models", (version) => {
     const codex = (malformedRecords: readonly number[]): CachedFile => ({
       size: 10,
       mtimeMs: 100,

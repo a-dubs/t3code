@@ -19,6 +19,8 @@ Usage aggregates history across Codex, Claude Code, Grok Build, OpenCode, Antigr
 
 On web and desktop, choose **Threads** or **Projects** under **Breakdown** to rank what used the most cost or tokens. All rows use the selected period, environment, project, provider, and model filters. The thread ranking groups identifiable delegates under their parent. Projects count usage where the work ran. External or ambiguous history appears under **Unattributed**.
 
+The model breakdown separates recorded reasoning levels by default. Select **Group reasoning levels** to combine them. In **Threads** or **Projects**, select a model and use **Reasoning** to narrow the breakdown. **All** includes records whose level is unknown. Codex supplies the level in its turn context.
+
 Open **Thread details** for the **Thread cost** estimate, including recorded local delegates. Enable **Show per-turn cost** in the details menu to see each recorded turn's estimate beside its completion details. Thread details prices recorded turn tokens at base API rates. Usage can include more history and pricing details from provider transcripts, so the totals can differ. Subscription costs are API equivalents.
 
 ## Custom model prices and filtering

@@ -100,6 +100,23 @@ describe("UsageAggregator", () => {
     ]);
   });
 
+  it("splits model usage by recorded effort within a day and hour", () => {
+    const records = [
+      record({ reasoningEffort: "medium" }),
+      record({ reasoningEffort: "high" }),
+      record(),
+      record({ reasoningEffort: "high" }),
+    ];
+    for (const resolution of ["day", "hour"] as const) {
+      const result = aggregate(records, "UTC", resolution);
+      expect(result.buckets.map((entry) => [entry.reasoningEffort, entry.records])).toEqual([
+        ["medium", 1],
+        ["high", 2],
+        [undefined, 1],
+      ]);
+    }
+  });
+
   it("splits a bucket's cost by category and speed", () => {
     const [bucket] = aggregate([record(), record({ speed: "fast" })]).buckets;
 

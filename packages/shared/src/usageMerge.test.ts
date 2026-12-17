@@ -84,6 +84,32 @@ function environment(id: string, usageSummary: UsageSummary): EnvironmentUsage {
 }
 
 describe("mergeUsage", () => {
+  it("separates known and unknown effort without changing the combined price", () => {
+    const input = [
+      environment(
+        "env",
+        summary(
+          [
+            bucket({ reasoningEffort: "medium", costUsd: 3 }),
+            bucket({ reasoningEffort: "high", costUsd: 2 }),
+            bucket({ costUsd: 1 }),
+          ],
+          [{ provider: "claude", hostId: "host", homePath: "/claude" }],
+        ),
+      ),
+    ];
+    const split = mergeUsage(input, USAGE_CONTRACT_VERSION, true);
+    expect(split.models.map((row) => [row.reasoningEffort, row.costUsd])).toEqual([
+      ["medium", 3],
+      ["high", 2],
+      [null, 1],
+    ]);
+    const grouped = mergeUsage(input, USAGE_CONTRACT_VERSION);
+    expect(grouped.models).toHaveLength(1);
+    expect(grouped.models[0]?.costUsd).toBe(6);
+    expect(grouped.totalTokens).toBe(split.totalTokens);
+  });
+
   it("merges task usage across models and days, counts shared sources once, and retains legacy usage", () => {
     const task = {
       threadId: ThreadId.make("task"),
