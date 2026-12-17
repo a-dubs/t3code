@@ -2538,7 +2538,6 @@ export const make = Effect.gen(function* () {
         FROM orchestration_v2_projection_subagents AS task
         WHERE task.thread_id = ${input.threadId}
           AND task.child_thread_id = descendants.first_child_id
-          AND task.origin = 'app_owned'
       ) AS "spawningRunId"
       FROM descendants WHERE thread_id <> ${input.threadId}
     `.pipe(

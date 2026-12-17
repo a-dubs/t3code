@@ -42,7 +42,7 @@ export const orchestrationEnvironment = createOrchestrationEnvironmentAtoms(conn
     const prices = serverEnvironment.usagePricingAtom(environmentId);
     const delegated = Atom.map(thread, (value) =>
       value?.projection.subagents
-        .filter((task) => task.origin === "app_owned" && task.childThreadId !== null)
+        .filter((task) => task.childThreadId !== null)
         .map((task) => `${task.id}:${task.childThreadId}:${task.status}`),
     ).pipe(Atom.withEquality(Equal.equals));
     return Atom.make((get) => [get(turns), get(rewound), get(prices), get(delegated)]);

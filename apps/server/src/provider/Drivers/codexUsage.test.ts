@@ -237,11 +237,11 @@ describe("parseCodexLine", () => {
 
   it("bills request-ledger usage through resumed context counters and compaction", () => {
     const state = initialCodexScanState();
-    const request = (response_id: string, usage: unknown) =>
+    const request = (response_id: string, usage: unknown, model?: string) =>
       JSON.stringify({
         type: "token_usage_record",
         timestamp: "2026-08-01T05:17:45.000Z",
-        payload: { response_id, usage },
+        payload: { response_id, usage, model },
       });
     parseCodexLine(sessionMeta, state);
     parseCodexLine(turnContext, state);
@@ -254,8 +254,8 @@ describe("parseCodexLine", () => {
     // Rate-limit refreshes repeat the snapshot without another request.
     expect(parseCodexLine(counted(counters(80, 10), counters(580, 110)), state)).toBeNull();
     expect(
-      parseCodexLine(request("compaction", counters(90, 15)), state)?.totals.outputTokens,
-    ).toBe(15);
+      parseCodexLine(request("compaction", counters(90, 15), "other-model"), state),
+    ).toMatchObject({ model: "other-model", totals: { outputTokens: 15 } });
     parseCodexLine(turnContext, state);
     expect(
       parseCodexLine(counted({ ...counters(0, 0), total_tokens: 40 }, counters(580, 110)), state),

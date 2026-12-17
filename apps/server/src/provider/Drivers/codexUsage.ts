@@ -260,7 +260,11 @@ function parseCodexRecord(parsed: unknown, state: CodexScanState): readonly Usag
   if (record["type"] === "token_usage_record") {
     const timestampMs = parseTimestampMs(record["timestamp"]);
     const usage = readCodexTokenUsage(payloadRecord["usage"]);
-    if (timestampMs === null || usage === null || state.model.length === 0) return [];
+    const requestModel = payloadRecord["model"];
+    const model =
+      typeof requestModel === "string" && requestModel.trim() ? requestModel.trim() : state.model;
+    if (timestampMs === null || usage === null || model.length === 0) return [];
+    const attribution = { ...codexAttribution(state, timestampMs), model };
     // Copied history is already billed in the parent.
     if (isForkCopy(state, timestampMs)) return [];
     const responseId = payloadRecord["response_id"];
@@ -276,13 +280,13 @@ function parseCodexRecord(parsed: unknown, state: CodexScanState): readonly Usag
       return [
         ...pending.map((request) => codexRequestRecord(state, request.usage, request)),
         {
-          ...codexRequestRecord(state, usage, codexAttribution(state, timestampMs)),
+          ...codexRequestRecord(state, usage, attribution),
           dedupeKey: JSON.stringify(["codex", state.sessionId, responseId]),
         },
       ];
     }
     state.requestLedgerActive = false;
-    (state.unreportedRequests ??= []).push({ ...codexAttribution(state, timestampMs), usage });
+    (state.unreportedRequests ??= []).push({ ...attribution, usage });
     return [];
   }
 

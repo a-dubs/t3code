@@ -19,6 +19,7 @@ import {
   type ProviderInstanceConfig,
   ProviderInstanceId,
   SecretProviderId,
+  ThreadId,
   UsageDay,
   type UsageSource,
   type UsageSummary,
@@ -517,8 +518,24 @@ describe("UsageService", () => {
                 '2026-08-01T09:00:00Z', ${`2026-08-01T10:0${id}:00Z`}, '{}'),
                 (${`running-${id}`}, ${`task-${id}`}, 2, 'claudeAgent', 'running',
                 '2026-08-01T11:00:00Z', NULL, '{}')`;
+            yield* sql`INSERT INTO orchestration_v2_projection_nodes
+              (node_id, thread_id, run_id, root_node_id, kind, status, payload_json)
+              VALUES (${`node-${id}`}, ${`task-${id}`}, ${`completed-${id}`}, ${`node-${id}`}, 'turn', 'completed', '{}')`;
+            yield* sql`INSERT INTO orchestration_v2_projection_provider_turns
+              (provider_turn_id, thread_id, provider_thread_id, node_id, ordinal, status, payload_json)
+              VALUES (${`turn-${id}`}, ${`task-${id}`}, ${`provider-${id}`}, ${`node-${id}`}, 1, 'completed',
+                ${JSON.stringify({ model: "claude-fable-5", turnTokenUsage: { usageScope: "main_agent", usageStatus: "complete", hasSubagents: id === "1", inputTokens: 100, outputTokens: 20 } })})`;
           }
+          yield* sql`INSERT INTO orchestration_v2_projection_subagents
+            (subagent_id, thread_id, run_id, parent_node_id, provider, child_thread_id, origin, status, updated_at, payload_json)
+            VALUES ('delegate', 'task-1', 'completed-1', 'node-1', 'claudeAgent', 'task-2', 'provider_native', 'completed', '2026-08-01', '{}')`;
           const service = yield* UsageService.make;
+          const cost = yield* service.readThreadCost({
+            threadId: ThreadId.make("task-1"),
+            includeTurns: true,
+          });
+          assert.isAbove(cost.costUsd ?? 0, 0);
+          assert.strictEqual(cost.turns?.[0]?.costUsd, cost.costUsd);
           const normal = yield* service.readSummary(WINDOW);
           const warm = yield* service.readSummary(WINDOW);
           assert.strictEqual(warm.buckets.length, normal.buckets.length);
@@ -2403,7 +2420,7 @@ describe("UsageService", () => {
             60 + 20 * (version === 4 ? 1 : 2),
           );
           yield* upgraded.awaitPersisted;
-          assert.strictEqual(SCAN_CACHE_FILE_NAME, "usage-scan-cache-v18.json");
+          assert.strictEqual(SCAN_CACHE_FILE_NAME, "usage-scan-cache-v19.json");
           assert.deepStrictEqual(
             (yield* Effect.promise(() => NodeFSP.readdir(stateDir)))
               .filter((name) => name.startsWith("usage-scan-cache"))
