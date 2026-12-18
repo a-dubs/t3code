@@ -504,7 +504,10 @@ describe("UsageService", () => {
           await NodeFSP.mkdir(dir, { recursive: true });
           await NodeFSP.writeFile(
             file,
-            JSON.stringify({ type: "session_meta", payload: { id: sessionId } }) +
+            JSON.stringify({
+              type: "session_meta",
+              payload: { id: sessionId, model_provider: "openai" },
+            }) +
               "\n" +
               JSON.stringify({
                 type: "turn_context",
@@ -547,6 +550,52 @@ describe("UsageService", () => {
           yield* sql`UPDATE orchestration_v2_projection_provider_turns
             SET payload_json = json_remove(payload_json, '$.turnTokenUsage') WHERE thread_id='thread-tier'`;
           assert.strictEqual((yield* service.readThreadCost(input)).costUsd, 800020);
+          yield* service.awaitPersisted;
+          const { stateDir } = yield* ServerConfig.ServerConfig;
+          const cache = NodePath.join(stateDir, SCAN_CACHE_FILE_NAME);
+          const readRows = async () => {
+            const document = decodeUnknownJsonString(await NodeFSP.readFile(cache, "utf8")) as {
+              version: number;
+              files: Record<string, { r: unknown[][] }>;
+            };
+            return { document, rows: document.files[file]!.r };
+          };
+          const { document, rows } = yield* Effect.promise(readRows);
+          const savedTier = rows[1]![12];
+          yield* Effect.promise(async () => {
+            document.version = 20;
+            for (const row of rows) {
+              row.length = 16;
+              row[12] = null;
+            }
+            await NodeFSP.writeFile(
+              NodePath.join(stateDir, "usage-scan-cache-v20.json"),
+              JSON.stringify(document),
+            );
+            await NodeFSP.unlink(cache);
+          });
+          yield* sql`DELETE FROM orchestration_events`;
+          const upgraded = yield* UsageService.make;
+          const migrated = yield* upgraded.readThreadCost(input);
+          yield* upgraded.awaitPersisted;
+          const restored = yield* Effect.promise(readRows);
+          assert.deepStrictEqual(
+            [savedTier, migrated.costUsd, restored.rows[0]![16]],
+            [null, 800020, "tier"],
+          );
+          yield* Effect.promise(() =>
+            NodeFSP.appendFile(
+              file,
+              JSON.stringify({
+                type: "turn_context",
+                payload: { model: "tiered", turn_id: "tier" },
+              }) +
+                "\n" +
+                request(300_000, "two").trimEnd(),
+            ),
+          );
+          assert.strictEqual((yield* upgraded.readThreadCost(input)).costUsd, 800020);
+          yield* upgraded.awaitPersisted;
         }).pipe(
           Effect.provide(
             layerService({

@@ -515,6 +515,10 @@ export const make = Effect.gen(function* () {
 
   // Reads from concurrent windows can still hold the original record after it is corrected.
   const resolvedRecords = new WeakMap<UsageRecord, UsageRecord>();
+  const resolveSpeed = (record: UsageRecord, speed: UsageRecord["speed"]) => {
+    const { unresolvedServiceTierTurnId: _turnId, ...rest } = record;
+    resolvedRecords.set(record, { ...rest, speed });
+  };
   const correctedRecord = (record: UsageRecord) => resolvedRecords.get(record) ?? record;
   const correctedBatch = (records: readonly UsageRecord[]) =>
     records.some((record) => resolvedRecords.has(record)) ? records.map(correctedRecord) : records;
@@ -529,6 +533,16 @@ export const make = Effect.gen(function* () {
   let lastScanReaderFreshAtMs = 0;
   const coverageKey = (source: TranscriptSource) => `${source.provider}\0${source.dir}`;
   let cacheDirty = false;
+  const commitResolvedTiers = (filePath: string, entry: CachedFile) => {
+    const records = correctedBatch(entry.records);
+    const tailRecords = correctedBatch(entry.tailRecords);
+    if (records === entry.records && tailRecords === entry.tailRecords) return;
+    // Update the current entry by identity; a slow resolver cannot restore an older file.
+    const updated: CachedFile = { ...entry, records, tailRecords };
+    setFileCache(filePath, updated);
+    cacheDirty = true;
+    return updated;
+  };
   const cover = (source: TranscriptSource, windowStartMs: number) => {
     if ((coveredSince.get(coverageKey(source)) ?? Infinity) <= windowStartMs) return;
     coveredSince.set(coverageKey(source), windowStartMs);
@@ -1408,7 +1422,7 @@ export const make = Effect.gen(function* () {
           corrected !== undefined &&
           corrected.unresolvedServiceTierTurnId === undefined
         ) {
-          resolvedRecords.set(record, corrected);
+          resolveSpeed(record, corrected.speed);
         }
       }
     }
@@ -1424,7 +1438,7 @@ export const make = Effect.gen(function* () {
           corrected.unresolvedServiceTierTurnId === undefined &&
           identity(record) === identity(corrected)
         ) {
-          resolvedRecords.set(record, corrected);
+          resolveSpeed(record, corrected.speed);
         }
       }
     }
@@ -2106,23 +2120,17 @@ export const make = Effect.gen(function* () {
         .resolveServiceTiers([...pending])
         .pipe(Effect.provideContext(readerContext));
       for (const [record, speed] of resolved) {
-        const { unresolvedServiceTierTurnId: _turnId, ...rest } = record;
-        resolvedRecords.set(record, { ...rest, speed });
+        resolveSpeed(record, speed);
         resolvedAny = true;
       }
     }
     const replacedCachedEntries = new Map<CachedFile, CachedFile>();
     if (resolvedAny) {
       for (const [filePath, entry] of fileCache) {
-        const records = correctedBatch(entry.records);
-        const tailRecords = correctedBatch(entry.tailRecords);
-        if (records === entry.records && tailRecords === entry.tailRecords) continue;
-        // Update the current entry by identity; a slow resolver cannot restore an older file.
-        const updated: CachedFile = { ...entry, records, tailRecords };
-        setFileCache(filePath, updated);
+        const updated = commitResolvedTiers(filePath, entry);
+        if (!updated) continue;
         scanFileCacheVersion += 1;
         replacedCachedEntries.set(entry, updated);
-        cacheDirty = true;
       }
     }
 
@@ -2557,7 +2565,8 @@ export const make = Effect.gen(function* () {
         for (const date of dates) folders.add(path.join(dir, ...date.split("-")));
       }
     }
-    const sessionFromFile = (name: string) => /-([a-f0-9-]{36})\.jsonl(?:\.zst)?$/i.exec(name)?.[1];
+    const sessionFromFile = (name: string) =>
+      /-([a-f0-9-]{36})(?:_[a-f0-9-]{36})?\.jsonl(?:\.zst)?$/i.exec(name)?.[1];
     const acceptFile = (name: string) => sessions.has(sessionFromFile(name) ?? "");
     const files = (yield* Effect.forEach(
       folders,
@@ -2595,15 +2604,22 @@ export const make = Effect.gen(function* () {
           .resolveServiceTiers(pending)
           .pipe(Effect.provideContext(readerContext));
         for (const [record, speed] of resolved) {
-          const { unresolvedServiceTierTurnId: _turnId, ...rest } = record;
-          resolvedRecords.set(record, { ...rest, speed });
+          resolveSpeed(record, speed);
         }
+        const current = fileCache.get(file.path);
+        if (resolved.size && current) commitResolvedTiers(file.path, current);
       }
       result.set(
         session,
-        Map.groupBy(correctedBatch(records), (record) => record.nativeTurnId!),
+        Map.groupBy(
+          correctedBatch(
+            entry.cached?.tailRecords.length === 0 ? records : dedupeWithinFile(records),
+          ),
+          (record) => record.nativeTurnId!,
+        ),
       );
     }
+    yield* schedulePersist;
     return result;
   });
 

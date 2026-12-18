@@ -85,6 +85,7 @@ export function priceThreadTurns(
 
   for (const { turn, request } of billableTurns(pricing, turns)) {
     if (request) {
+      if (turn.turnTokenUsage?.usageStatus === "partial") estimated = true;
       const { totals: tokens, model, speed } = request;
       addTokenTotals(totals, tokens);
       if (last?.model !== model || last.driver !== turn.driver)
