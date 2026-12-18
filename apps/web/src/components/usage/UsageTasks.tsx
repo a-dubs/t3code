@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { Link } from "@tanstack/react-router";
 import { scopeProjectRef } from "@t3tools/client-runtime/environment";
+import { formatSubagentDisplayTitle } from "@t3tools/client-runtime/state/subagent-display";
 import type { ModelTotals, TaskTotals } from "@t3tools/shared/usageMerge";
 import { formatTokens, formatUsd } from "@t3tools/shared/usageFormat";
 import { ChevronRightIcon, FolderIcon } from "lucide-react";
@@ -94,15 +95,16 @@ function TaskRows({
   const grid =
     "grid grid-cols-[minmax(0,1fr)_5rem_3.5rem] items-center gap-2 border-b border-border/50 px-2 py-2 text-sm sm:grid-cols-[minmax(0,1fr)_7rem_5rem] sm:gap-3";
   const cost = useTaskCost();
-  const title = ({ task, environmentId }: TaskTotals) =>
+  const title = ({ task, environmentId }: TaskTotals, isSubagent = false) =>
     task ? (
       <Link
         preload={false}
+        title={isSubagent ? task.title : undefined}
         to="/$environmentId/$threadId"
         params={{ environmentId, threadId: task.threadId }}
         className="block truncate hover:underline"
       >
-        {task.title || gt`Untitled task`}
+        {(isSubagent ? formatSubagentDisplayTitle(task.title) : task.title) || gt`Untitled task`}
       </Link>
     ) : (
       gt`Unattributed`
@@ -144,7 +146,7 @@ function TaskRows({
             <CollapsiblePanel animate={false}>
               {children.map((child) => (
                 <div key={child.task?.threadId} className={grid}>
-                  <div className="min-w-0 ps-10 text-muted-foreground">{title(child)}</div>
+                  <div className="min-w-0 ps-10 text-muted-foreground">{title(child, true)}</div>
                   {amounts(child)}
                 </div>
               ))}
