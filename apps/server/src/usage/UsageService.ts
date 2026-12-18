@@ -2467,7 +2467,7 @@ export const make = Effect.gen(function* () {
       input.awaitRefresh === true,
       provisional,
       input.modelFilter ?? null,
-      !provisional ? (input.maxStaleMs ?? 0) : 0,
+      !provisional || input.includeTasks === true ? (input.maxStaleMs ?? 0) : 0,
       input.includeTasks === true,
     ]);
 
@@ -2588,6 +2588,10 @@ export const make = Effect.gen(function* () {
         { rates, priceOverrides, modelAliases, usageByDriver, rateModel: rateModelResolver },
         rows,
       );
+    const breakdownCost = (rows: typeof turns) => {
+      const { costUsd, unpricedTokens, turnsWithoutUsage } = price(rows);
+      return costUsd === null && unpricedTokens === 0 && turnsWithoutUsage === 0 ? 0 : costUsd;
+    };
     const currentRates = rates;
     const result = price(allTurns);
     if (result.unpricedModels.length > 0) {
@@ -2611,8 +2615,8 @@ export const make = Effect.gen(function* () {
       ...(children.length > 0
         ? {
             subagentCount: children.length,
-            directCostUsd: price(turns).costUsd,
-            delegatedCostUsd: price(delegated).costUsd,
+            directCostUsd: breakdownCost(turns),
+            delegatedCostUsd: breakdownCost(delegated),
           }
         : {}),
       ...(grouped === null
