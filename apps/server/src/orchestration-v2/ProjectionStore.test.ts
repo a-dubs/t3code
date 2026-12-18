@@ -1037,7 +1037,11 @@ it.effect("command reads narrow records and prompts without compaction", () =>
           threadId,
           ordinal,
           providerInstanceId,
-          modelSelection: { ...modelSelection, model: "run-model" },
+          modelSelection: {
+            ...modelSelection,
+            model: "run-model",
+            options: [{ id: "fastMode", value: ordinal === 14 }],
+          },
           providerThreadId: null,
           userMessageId: messageId(ordinal),
           rootNodeId: nodeId,
@@ -1174,6 +1178,10 @@ it.effect("command reads narrow records and prompts without compaction", () =>
       [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 14, 15],
     );
     assert.isTrue(usage.every((row) => row.fallbackModel === "run-model"));
+    assert.deepEqual(
+      usage.filter((row) => row.fastMode).map((row) => row.turnTokenUsage?.inputTokens),
+      [14],
+    );
     assert.strictEqual(usage.find((row) => row.turnTokenUsage?.inputTokens === 13)?.runId, null);
     assert.strictEqual(
       (yield* store

@@ -33,6 +33,18 @@ describe("usage pricing", () => {
     speed,
   });
 
+  it("keeps Cursor reported spend including zero ahead of Composer 2.5 estimates", () => {
+    const table = parseRateTable({});
+    const composer = { ...record("composer-2.5"), rateModel: "cursor/composer-2.5" };
+    expect(priceUsage(table, composer).costUsd).toBeCloseTo(3.7);
+    for (const reportedCostUsd of [0, 0.25]) {
+      expect(priceUsage(table, { ...composer, reportedCostUsd })).toMatchObject({
+        costSource: "providerReported",
+        costUsd: reportedCostUsd,
+      });
+    }
+  });
+
   it("uses custom token rates ahead of public and provider-reported costs", () => {
     const table = parseRateTable({ "example-model": rate(1) });
     const overrides = createOverrideRateTable({
