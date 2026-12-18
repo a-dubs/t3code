@@ -10,7 +10,7 @@ import { CLAUDE_SYNTHETIC_MODEL } from "../provider/Drivers/claudeUsage.ts";
 import { mergeUsageCopies } from "./usageAggregation.ts";
 import { GUARD_LENGTH, type TranscriptParsePosition } from "./usageTranscriptReader.ts";
 
-const USAGE_SCAN_CACHE_VERSION = 20 as const;
+const USAGE_SCAN_CACHE_VERSION = 21 as const;
 const SPEED_COMPATIBLE_SINCE_VERSION = 4;
 
 /**
@@ -18,8 +18,9 @@ const SPEED_COMPATIBLE_SINCE_VERSION = 4;
  * replace it, dropping saved usage for deleted transcripts. Separate files keep
  * the newer one; older files are removed once it is saved.
  */
-export const SCAN_CACHE_FILE_NAME = "usage-scan-cache-v20.json";
+export const SCAN_CACHE_FILE_NAME = "usage-scan-cache-v21.json";
 export const LEGACY_SCAN_CACHE_FILE_NAMES = [
+  "usage-scan-cache-v20.json",
   "usage-scan-cache-v19.json",
   "usage-scan-cache-v18.json",
   "usage-scan-cache-v17.json",
@@ -70,7 +71,8 @@ type SerializedRecord = readonly [
   unresolvedServiceTierTurnId?: string | null,
   cacheCreation1hTokens?: number,
   modelCalls?: number,
-  reasoningEffort?: string,
+  reasoningEffort?: string | null,
+  nativeTurnId?: string | null,
 ];
 
 interface SerializedFile {
@@ -131,12 +133,13 @@ function serializeFile(entry: CachedFile, tables: InternTables): SerializedFile 
     record.rateModel === undefined
       ? null
       : intern(tables.models, tables.modelIndex, record.rateModel),
-    ...(record.reasoningEffort !== undefined
+    ...(record.reasoningEffort !== undefined || record.nativeTurnId !== undefined
       ? ([
           record.unresolvedServiceTierTurnId ?? null,
           record.cacheCreation1hTokens ?? 0,
           record.modelCalls ?? 1,
-          record.reasoningEffort,
+          record.reasoningEffort ?? null,
+          record.nativeTurnId ?? null,
         ] as const)
       : record.modelCalls !== undefined && record.modelCalls > 1
         ? ([
@@ -299,6 +302,7 @@ export function decodeScanCache(
         speed: UsageSpeed;
         modelCalls?: number;
         reasoningEffort?: string;
+        nativeTurnId?: string;
         unresolvedServiceTierTurnId?: string;
         dedupeKey: string | null;
       } = {
@@ -327,6 +331,7 @@ export function decodeScanCache(
       };
       if (rateModel !== undefined) record.rateModel = rateModel;
       if (cacheCreation1h > 0) record.cacheCreation1hTokens = cacheCreation1h;
+      if (typeof row[16] === "string") record.nativeTurnId = row[16];
       if (typeof row[15] === "string" && /^[a-z0-9_-]{1,32}$/.test(row[15]))
         record.reasoningEffort = row[15];
       if (calls > 1) record.modelCalls = calls;
@@ -379,9 +384,9 @@ export function decodeScanCache(
     // Keep history for deleted rollouts, but re-parse incompatible reducer state:
     // v13 1h cache writes, v14 Codex ledgers, v15 rewound Codex counters,
     // v17 time-keyed Grok turns, v18 Grok modelCalls for per-call context tiers.
-    // v20 retains the reasoning effort from each Codex turn context.
+    // v21 retains the native turn ID alongside Codex reasoning effort.
     const legacy =
-      (entry.p === "codex" && version < 20) ||
+      (entry.p === "codex" && version < 21) ||
       (entry.p === "claude" && version < 13) ||
       (entry.p === "grok" && version < 18) ||
       (format.state !== undefined && version < 6);

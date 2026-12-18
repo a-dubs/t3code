@@ -515,6 +515,10 @@ export const make = Effect.gen(function* () {
 
   // Reads from concurrent windows can still hold the original record after it is corrected.
   const resolvedRecords = new WeakMap<UsageRecord, UsageRecord>();
+  const resolveSpeed = (record: UsageRecord, speed: UsageRecord["speed"]) => {
+    const { unresolvedServiceTierTurnId: _turnId, ...rest } = record;
+    resolvedRecords.set(record, { ...rest, speed });
+  };
   const correctedRecord = (record: UsageRecord) => resolvedRecords.get(record) ?? record;
   const correctedBatch = (records: readonly UsageRecord[]) =>
     records.some((record) => resolvedRecords.has(record)) ? records.map(correctedRecord) : records;
@@ -529,6 +533,16 @@ export const make = Effect.gen(function* () {
   let lastScanReaderFreshAtMs = 0;
   const coverageKey = (source: TranscriptSource) => `${source.provider}\0${source.dir}`;
   let cacheDirty = false;
+  const commitResolvedTiers = (filePath: string, entry: CachedFile) => {
+    const records = correctedBatch(entry.records);
+    const tailRecords = correctedBatch(entry.tailRecords);
+    if (records === entry.records && tailRecords === entry.tailRecords) return;
+    // Update the current entry by identity; a slow resolver cannot restore an older file.
+    const updated: CachedFile = { ...entry, records, tailRecords };
+    setFileCache(filePath, updated);
+    cacheDirty = true;
+    return updated;
+  };
   const cover = (source: TranscriptSource, windowStartMs: number) => {
     if ((coveredSince.get(coverageKey(source)) ?? Infinity) <= windowStartMs) return;
     coveredSince.set(coverageKey(source), windowStartMs);
@@ -1408,7 +1422,7 @@ export const make = Effect.gen(function* () {
           corrected !== undefined &&
           corrected.unresolvedServiceTierTurnId === undefined
         ) {
-          resolvedRecords.set(record, corrected);
+          resolveSpeed(record, corrected.speed);
         }
       }
     }
@@ -1424,7 +1438,7 @@ export const make = Effect.gen(function* () {
           corrected.unresolvedServiceTierTurnId === undefined &&
           identity(record) === identity(corrected)
         ) {
-          resolvedRecords.set(record, corrected);
+          resolveSpeed(record, corrected.speed);
         }
       }
     }
@@ -1456,6 +1470,41 @@ export const make = Effect.gen(function* () {
     readonly malformedRecords: readonly number[];
     readonly cached?: CachedFile;
   }
+
+  const cacheTranscript = ({
+    path,
+    records,
+    malformedRecords,
+    cached,
+    update,
+  }: ScannedFile & {
+    readonly update?: { readonly entry: CachedFile; readonly replaces: CachedFile | undefined };
+  }): ScannedFile => {
+    if (update === undefined) {
+      return cached === undefined
+        ? { path, records, malformedRecords }
+        : { path, records, malformedRecords, cached };
+    }
+    // A scan of another window may have cached its own read of this file
+    // meanwhile. Then keep whichever read saw the later file, so a slower
+    // scan never replaces newer usage with older.
+    const current = fileCache.get(path);
+    if (
+      current === update.replaces ||
+      current === undefined ||
+      isLaterRead(update.entry, current)
+    ) {
+      const stored: CachedFile = {
+        ...update.entry,
+        records: correctedBatch(update.entry.records),
+        tailRecords: correctedBatch(update.entry.tailRecords),
+      };
+      setFileCache(path, stored);
+      cacheDirty = true;
+      return { path, records, malformedRecords, cached: stored };
+    }
+    return { path, records, malformedRecords };
+  };
 
   interface ScannedDir {
     readonly provider: UsageProviderKind;
@@ -1504,34 +1553,7 @@ export const make = Effect.gen(function* () {
         ),
       { concurrency: TRANSCRIPT_READ_CONCURRENCY },
     );
-    const parsedFiles: ScannedFile[] = read.map(
-      ({ path, records, malformedRecords, cached, update }) => {
-        if (update === undefined) {
-          return cached === undefined
-            ? { path, records, malformedRecords }
-            : { path, records, malformedRecords, cached };
-        }
-        // A scan of another window may have cached its own read of this file
-        // meanwhile. Then keep whichever read saw the later file, so a slower
-        // scan never replaces newer usage with older.
-        const current = fileCache.get(path);
-        if (
-          current === update.replaces ||
-          current === undefined ||
-          isLaterRead(update.entry, current)
-        ) {
-          const stored: CachedFile = {
-            ...update.entry,
-            records: correctedBatch(update.entry.records),
-            tailRecords: correctedBatch(update.entry.tailRecords),
-          };
-          setFileCache(path, stored);
-          cacheDirty = true;
-          return { path, records, malformedRecords, cached: stored };
-        }
-        return { path, records, malformedRecords };
-      },
-    );
+    const parsedFiles = read.map(cacheTranscript);
     const livePaths = new Set(files.map((file) => file.path));
     for (const file of read) {
       if (file.failed || !file.path.endsWith(".jsonl.zst")) continue;
@@ -2098,23 +2120,17 @@ export const make = Effect.gen(function* () {
         .resolveServiceTiers([...pending])
         .pipe(Effect.provideContext(readerContext));
       for (const [record, speed] of resolved) {
-        const { unresolvedServiceTierTurnId: _turnId, ...rest } = record;
-        resolvedRecords.set(record, { ...rest, speed });
+        resolveSpeed(record, speed);
         resolvedAny = true;
       }
     }
     const replacedCachedEntries = new Map<CachedFile, CachedFile>();
     if (resolvedAny) {
       for (const [filePath, entry] of fileCache) {
-        const records = correctedBatch(entry.records);
-        const tailRecords = correctedBatch(entry.tailRecords);
-        if (records === entry.records && tailRecords === entry.tailRecords) continue;
-        // Update the current entry by identity; a slow resolver cannot restore an older file.
-        const updated: CachedFile = { ...entry, records, tailRecords };
-        setFileCache(filePath, updated);
+        const updated = commitResolvedTiers(filePath, entry);
+        if (!updated) continue;
         scanFileCacheVersion += 1;
         replacedCachedEntries.set(entry, updated);
-        cacheDirty = true;
       }
     }
 
@@ -2513,6 +2529,100 @@ export const make = Effect.gen(function* () {
     return summary;
   });
 
+  const readCodexRequests = Effect.fn("UsageService.readCodexRequests")(function* (
+    settings: ServerSettingsValue,
+    turns: readonly ProjectionStore.ProjectionTurnUsage[],
+  ) {
+    const sessions = new Set(
+      turns.flatMap((turn) =>
+        turn.driver === "codex" &&
+        turn.nativeTurnId &&
+        turn.sessionId &&
+        /^[a-f0-9]{8}-[a-f0-9]{4}-7[a-f0-9]{3}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(turn.sessionId)
+          ? [turn.sessionId]
+          : [],
+      ),
+    );
+    const result = new Map<string, Map<string, UsageRecord[]>>();
+    const codex = transcriptReaders.find(({ reader }) => reader.provider === "codex");
+    if (!codex || sessions.size === 0) return result;
+    const instances = yield* usageInstances(codex.driver, settings);
+    if (!instances.length) return result;
+    // Codex files use the local creation date. Check adjacent UTC days for other time zones.
+    const dates = new Set<string>();
+    for (const session of sessions) {
+      const created = Number.parseInt(session.replaceAll("-", "").slice(0, 12), 16);
+      for (const offset of [-1, 0, 1])
+        dates.add(
+          DateTime.formatIso(DateTime.makeUnsafe(created + offset * 86400000)).slice(0, 10),
+        );
+    }
+    const folders = new Set<string>();
+    for (const instance of instances) {
+      for (const { dir } of yield* codex.reader
+        .directories(instance, { awaitRefresh: false })
+        .pipe(Effect.provideContext(readerContext))) {
+        for (const date of dates) folders.add(path.join(dir, ...date.split("-")));
+      }
+    }
+    const sessionFromFile = (name: string) =>
+      /-([a-f0-9-]{36})(?:_[a-f0-9-]{36})?\.jsonl(?:\.zst)?$/i.exec(name)?.[1];
+    const acceptFile = (name: string) => sessions.has(sessionFromFile(name) ?? "");
+    const files = (yield* Effect.forEach(
+      folders,
+      (dir) => Effect.promise(() => listTranscriptFiles(dir, 0, { acceptFile })),
+      { concurrency: 4 },
+    )).flatMap((day) => day.files);
+    const selected = new Map<string, (typeof files)[number]>();
+    for (const file of files) {
+      const session = sessionFromFile(file.path);
+      if (!session || !sessions.has(session)) continue;
+      const previous = selected.get(session);
+      if (!previous || previous.mtimeMs < file.mtimeMs) selected.set(session, file);
+    }
+    if (!selected.size) return result;
+    yield* ensureScanCacheLoaded;
+    for (const [session, file] of selected) {
+      const read = yield* readFileRecords(
+        file.path,
+        file.size,
+        file.mtimeMs,
+        "codex",
+        codex.reader.format,
+      );
+      if (read.failed) continue;
+      const entry = cacheTranscript({ path: file.path, ...read });
+      const records = entry.records.filter(
+        (record) => record.sessionId === session && record.nativeTurnId,
+      );
+      const pending = records.filter(
+        (record) =>
+          record.unresolvedServiceTierTurnId !== undefined && !resolvedRecords.has(record),
+      );
+      if (pending.length && codex.reader.resolveServiceTiers) {
+        const resolved = yield* codex.reader
+          .resolveServiceTiers(pending)
+          .pipe(Effect.provideContext(readerContext));
+        for (const [record, speed] of resolved) {
+          resolveSpeed(record, speed);
+        }
+        const current = fileCache.get(file.path);
+        if (resolved.size && current) commitResolvedTiers(file.path, current);
+      }
+      result.set(
+        session,
+        Map.groupBy(
+          correctedBatch(
+            entry.cached?.tailRecords.length === 0 ? records : dedupeWithinFile(records),
+          ),
+          (record) => record.nativeTurnId!,
+        ),
+      );
+    }
+    yield* schedulePersist;
+    return result;
+  });
+
   const readThreadCost = Effect.fn("UsageService.readThreadCost")(function* (
     input: ThreadUsageCostInput,
   ) {
@@ -2575,17 +2685,27 @@ export const make = Effect.gen(function* () {
       ),
     )).flat();
     const allTurns = [...turns, ...delegated];
-    const needsRates = allTurns.some(
-      ({ turnTokenUsage: usage }) =>
-        usage && !usage.localCommand && usage.usageStatus !== "unavailable",
-    );
-    if (needsRates) yield* ensureRates(false);
     const settings = yield* readSettings;
+    const requests = yield* readCodexRequests(settings, allTurns);
+    const needsRates =
+      requests.size > 0 ||
+      allTurns.some(
+        ({ turnTokenUsage: usage }) =>
+          usage && !usage.localCommand && usage.usageStatus !== "unavailable",
+      );
+    if (needsRates) yield* ensureRates(false);
     const priceOverrides = createOverrideRateTable(settings.usagePriceOverrides);
     const modelAliases = resolveModelAliases(settings.usageModelAliases);
     const price = (rows: typeof turns) =>
       priceThreadTurns(
-        { rates, priceOverrides, modelAliases, usageByDriver, rateModel: rateModelResolver },
+        {
+          rates,
+          priceOverrides,
+          modelAliases,
+          usageByDriver,
+          requests,
+          rateModel: rateModelResolver,
+        },
         rows,
       );
     const breakdownCost = (rows: typeof turns) => {

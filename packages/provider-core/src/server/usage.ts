@@ -18,6 +18,7 @@ export interface UsageRecord {
   readonly reasoningEffort?: string;
   readonly rateModel?: string;
   readonly sessionId: string;
+  readonly nativeTurnId?: string;
   readonly totals: UsageTokenTotals;
   /** The part of `totals.cacheCreationTokens` written with a 1-hour TTL. */
   readonly cacheCreation1hTokens?: number;

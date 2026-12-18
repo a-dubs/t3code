@@ -489,6 +489,7 @@ function codexRequestRecord(
     model,
     ...(reasoningEffort ? { reasoningEffort } : {}),
     sessionId: state.sessionId,
+    ...(turnId ? { nativeTurnId: turnId } : {}),
     totals,
     reportedCostUsd: null,
     speed,

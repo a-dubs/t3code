@@ -1,5 +1,9 @@
 import type { ThreadUsageCost, UsageCategoryCost, UsageTokenTotals } from "@t3tools/contracts";
-import { EMPTY_TOTALS, type ProviderUsageReader } from "@t3tools/provider-core/server/usage";
+import {
+  EMPTY_TOTALS,
+  type UsageRecord,
+  type ProviderUsageReader,
+} from "@t3tools/provider-core/server/usage";
 import type { Mutable } from "effect/Types";
 
 import type { ProjectionTurnUsage } from "../orchestration-v2/ProjectionStore.ts";
@@ -7,12 +11,14 @@ import { addTokenTotals, applyModelAlias } from "./usageAggregation.ts";
 import {
   addCategoryCost,
   costByCategory,
+  ratesAt,
   recordRate,
   sumCategories,
   type RateTable,
 } from "./usagePricing.ts";
 
 interface ThreadCostPricing {
+  readonly requests?: ReadonlyMap<string, ReadonlyMap<string, readonly UsageRecord[]>>;
   readonly rates: RateTable;
   readonly priceOverrides: RateTable;
   readonly modelAliases: ReadonlyMap<string, string>;
@@ -23,11 +29,31 @@ interface ThreadCostPricing {
   readonly rateModel?: (provider: string, model: string) => string | undefined;
 }
 
-/**
- * Sums a thread's recorded turn usage and prices each turn as one usage record at its model's base
- * rate, with the rate table, overrides and aliases of the usage summary. Turns that only ran a
- * local command are skipped.
- */
+function* billableTurns(pricing: ThreadCostPricing, turns: readonly ProjectionTurnUsage[]) {
+  for (const turn of turns) {
+    const requests =
+      turn.driver === "codex" && turn.sessionId && turn.nativeTurnId
+        ? pricing.requests?.get(turn.sessionId)?.get(turn.nativeTurnId)
+        : undefined;
+    const usage = turn.turnTokenUsage;
+    if (requests?.length && !usage?.localCommand) {
+      const sum = { ...EMPTY_TOTALS };
+      for (const request of requests) addTokenTotals(sum, request.totals);
+      // Request ledgers can include compactions missing from snapshots. Never replace a fuller projection with a partial log.
+      if (
+        sum.uncachedInputTokens + sum.cachedInputTokens + sum.cacheCreationTokens >=
+          (usage?.inputTokens ?? 0) &&
+        sum.cachedInputTokens >= (usage?.cachedInputTokens ?? 0) &&
+        sum.outputTokens >= (usage?.outputTokens ?? 0)
+      ) {
+        for (const request of requests) yield { turn, request };
+        continue;
+      }
+    }
+    yield { turn, request: undefined };
+  }
+}
+
 export function priceThreadTurns(
   pricing: ThreadCostPricing,
   turns: ReadonlyArray<ProjectionTurnUsage>,
@@ -57,7 +83,28 @@ export function priceThreadTurns(
   }
   let last: ReturnType<typeof resolvePrice> | undefined;
 
-  for (const turn of turns) {
+  for (const { turn, request } of billableTurns(pricing, turns)) {
+    if (request) {
+      if (turn.turnTokenUsage?.usageStatus === "partial") estimated = true;
+      const { totals: tokens, model, speed } = request;
+      addTokenTotals(totals, tokens);
+      if (last?.model !== model || last.driver !== turn.driver)
+        last = resolvePrice(turn.driver, model);
+      if (last.rate === null) {
+        unpricedTokens +=
+          tokens.uncachedInputTokens +
+          tokens.cachedInputTokens +
+          tokens.cacheCreationTokens +
+          tokens.outputTokens;
+        unpricedModels.add(last.name);
+      } else {
+        categoryCostUsd = addCategoryCost(
+          categoryCostUsd,
+          costByCategory(request, ratesAt(last.rate, speed, tokens)),
+        );
+      }
+      continue;
+    }
     const usage = turn.turnTokenUsage;
     if (usage?.localCommand === true) continue;
     if (
