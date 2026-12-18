@@ -536,12 +536,25 @@ describe("UsageService", () => {
           });
           assert.isAbove(cost.costUsd ?? 0, 0);
           assert.strictEqual(cost.turns?.[0]?.costUsd, cost.costUsd);
+          assert.strictEqual(cost.subagentCount, 1);
           const normal = yield* service.readSummary(WINDOW);
           const warm = yield* service.readSummary(WINDOW);
           assert.strictEqual(warm.buckets.length, normal.buckets.length);
           const input = { ...WINDOW, includeTasks: true, maxStaleMs: 60_000 };
           const detailed = yield* service.readSummary({ ...input, ifRevision: normal.revision });
           assert.strictEqual(detailed.includesTasks, true);
+          const cached = yield* service.readSummary(input);
+          assert.strictEqual(cached.revision, detailed.revision);
+          assert.strictEqual(cached.scanDurationMs, 0);
+          const [relaxed, strict] = yield* Effect.all(
+            [
+              service.readSummary({ ...input, provisional: true }),
+              service.readSummary({ ...input, provisional: true, maxStaleMs: 0 }),
+            ],
+            { concurrency: "unbounded" },
+          );
+          assert.isFalse(relaxed.sources.some((source) => source.refreshing));
+          assert.isTrue(strict.sources.some((source) => source.refreshing));
           assert.strictEqual(detailed.notModified, undefined);
           assert.strictEqual(
             detailed.buckets.find((bucket) => bucket.task?.threadId === "task-1")?.task
@@ -594,6 +607,13 @@ describe("UsageService", () => {
           const ambiguous = yield* service.readSummary(input);
           assert.strictEqual(totalOutputTokens(ambiguous), totalOutputTokens(normal));
           assert.ok(ambiguous.buckets.every((bucket) => bucket.task === undefined));
+          const parent = { threadId: ThreadId.make("task-1") };
+          yield* sql`UPDATE orchestration_v2_projection_provider_turns SET payload_json = '{}' WHERE thread_id = 'task-2'`;
+          assert.isNull((yield* service.readThreadCost(parent)).delegatedCostUsd);
+          yield* sql`UPDATE orchestration_v2_projection_provider_turns SET payload_json = '{"turnTokenUsage":{"localCommand":true,"hasSubagents":false,"usageScope":"main_agent","usageStatus":"complete","inputTokens":0,"outputTokens":0}}'`;
+          const empty = yield* service.readThreadCost(parent);
+          assert.strictEqual(empty.delegatedCostUsd, 0);
+          assert.strictEqual(empty.directCostUsd, 0);
         }).pipe(
           Effect.provide(
             layerService({ prefix: "usage-tasks", home, settings, ratesDocument: COPY_RATES }),

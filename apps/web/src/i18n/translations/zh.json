@@ -21842,7 +21842,6 @@
   "3f6e1f2d56ac00d3": "Partial API cost estimate",
   "86dd3fcd45b01f75": "Estimated API cost",
   "a1837e8970bd115d": [["count"], " tokens"],
-  "651f19ed3bc3e9f8": ["Includes ", ["cost"], " for delegated threads"],
   "3ac83cb07d2c70cd": ["Output includes ", ["count"], " thinking tokens"],
   "b93044eda8efddb7": ["Cache hit: ", ["percent"]],
   "5cfb53d6b102b371": ["Unpriced: ", ["models"]],
@@ -21855,11 +21854,11 @@
   "4564e9e5b4079c9a": "No activity in this window.",
   "e92b4f4d94d0df3b": "Untitled task",
   "d25f2c4c6025ce2c": "Estimated API cost. Threads include identified delegates. Projects count usage where it ran.",
-  "a2530c27738383be": "Delegated usage",
-  "32641800c2effc61": "Unattributed",
   "3a6cc2ccead5e6d8": "All models",
   "1d419297b9263705": "Group reasoning levels",
   "cc61c0e08d01bcfe": "All",
   "31f0645439f6112c": "部分环境无法提供会话和项目详情。",
-  "3e38a1728bc3bed7": "推理"
+  "3e38a1728bc3bed7": "推理",
+  "7974314a8f53c841": "父会话",
+  "62e59e2144345faf": "委派用量"
 }

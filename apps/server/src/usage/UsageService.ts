@@ -365,7 +365,11 @@ export const make = Effect.gen(function* () {
         readonly rootTitle: string | null;
       }
     >`
-      WITH RECURSIVE roots(thread_id, root_id) AS (
+      WITH RECURSIVE edges AS MATERIALIZED (
+        SELECT thread_id, json_extract(payload_json, '$.lineage.parentThreadId') AS parent_id
+        FROM orchestration_v2_projection_threads
+        WHERE deleted_at IS NULL AND json_extract(payload_json, '$.lineage.relationshipToParent') = 'subagent'
+      ), roots(thread_id, root_id) AS (
         SELECT t.thread_id, t.thread_id
         FROM orchestration_v2_projection_threads AS t
         WHERE t.deleted_at IS NULL AND NOT EXISTS (
@@ -376,10 +380,7 @@ export const make = Effect.gen(function* () {
         )
         UNION
         SELECT child.thread_id, roots.root_id
-        FROM roots JOIN orchestration_v2_projection_threads AS child
-          ON json_extract(child.payload_json, '$.lineage.parentThreadId') = roots.thread_id
-        WHERE child.deleted_at IS NULL
-          AND json_extract(child.payload_json, '$.lineage.relationshipToParent') = 'subagent'
+        FROM roots JOIN edges AS child ON child.parent_id = roots.thread_id
       ), native_sessions AS (
         SELECT driver, thread_id, json_extract(payload_json, '$.nativeThreadRef.nativeId') AS session_id
         FROM orchestration_v2_projection_provider_threads
@@ -1680,8 +1681,10 @@ export const make = Effect.gen(function* () {
     settings: ServerSettingsValue,
     ratesVer: number,
     cacheVer: number,
+    attribution: string | null,
   ) =>
     JSON.stringify([
+      attribution,
       input.timeZone,
       input.sinceDay,
       input.untilDay,
@@ -1809,11 +1812,18 @@ export const make = Effect.gen(function* () {
     }
 
     yield* ensureScanCacheLoaded;
-    const maxStaleMs = provisional || input.includeTasks === true ? undefined : input.maxStaleMs;
+    const taskBindings = input.includeTasks === true ? yield* readTaskBindings() : undefined;
+    // Titles, lineage and session bindings can change without touching transcript files.
+    const attribution = taskBindings
+      ? NodeCrypto.createHash("sha256")
+          .update(encodeRevisionPayload([...taskBindings]))
+          .digest("base64url")
+      : null;
+    const maxStaleMs = provisional && !taskBindings ? undefined : input.maxStaleMs;
     if (maxStaleMs !== undefined && maxStaleMs > 0) {
       yield* loadSavedRates;
       const cachedSummary = summaryCache.get(
-        summaryCacheKey(input, settings, ratesVersion, fileCacheVersion),
+        summaryCacheKey(input, settings, ratesVersion, fileCacheVersion, attribution),
       );
       if (cachedSummary !== undefined && startedAtMs - cachedSummary.scannedAtMs <= maxStaleMs) {
         return {
@@ -2043,7 +2053,6 @@ export const make = Effect.gen(function* () {
     const scanRatesVersion = ratesVersion;
     const summaryPricing = pricing();
 
-    const taskBindings = input.includeTasks === true ? yield* readTaskBindings() : undefined;
     const aggregator = new UsageAggregator({
       timeZone: input.timeZone,
       sinceDay: input.sinceDay,
@@ -2409,13 +2418,13 @@ export const make = Effect.gen(function* () {
         (source) =>
           source.refreshing === true || source.status === "partial" || source.status === "failed",
       );
-    if (isSettledSummary && input.includeTasks !== true) {
+    if (isSettledSummary) {
       rememberSummary(
-        summaryCacheKey(input, settings, scanRatesVersion, scanFileCacheVersion),
+        summaryCacheKey(input, settings, scanRatesVersion, scanFileCacheVersion, attribution),
         summary,
         effectiveScannedAtMs,
       );
-      if (isDaily) {
+      if (isDaily && !taskBindings) {
         rememberPersistedSummary(
           persistedSummaryKey(input, settings),
           summary,
@@ -2458,7 +2467,7 @@ export const make = Effect.gen(function* () {
       input.awaitRefresh === true,
       provisional,
       input.modelFilter ?? null,
-      !provisional ? (input.maxStaleMs ?? 0) : 0,
+      !provisional || input.includeTasks === true ? (input.maxStaleMs ?? 0) : 0,
       input.includeTasks === true,
     ]);
 
@@ -2524,14 +2533,16 @@ export const make = Effect.gen(function* () {
       threadId: ThreadUsageCostInput["threadId"];
       spawningRunId: string | null;
     }>`
-      WITH RECURSIVE descendants(thread_id, first_child_id) AS (
+      WITH RECURSIVE edges AS MATERIALIZED (
+        SELECT thread_id, json_extract(payload_json, '$.lineage.parentThreadId') AS parent_id
+        FROM orchestration_v2_projection_threads
+        WHERE deleted_at IS NULL AND json_extract(payload_json, '$.lineage.relationshipToParent') = 'subagent'
+      ), descendants(thread_id, first_child_id) AS (
         SELECT ${input.threadId}, NULL
         UNION
         SELECT child.thread_id, COALESCE(descendants.first_child_id, child.thread_id)
-        FROM descendants JOIN orchestration_v2_projection_threads AS child
-          ON json_extract(child.payload_json, '$.lineage.parentThreadId') = descendants.thread_id
-        WHERE child.deleted_at IS NULL AND child.thread_id <> ${input.threadId}
-          AND json_extract(child.payload_json, '$.lineage.relationshipToParent') = 'subagent'
+        FROM descendants JOIN edges AS child ON child.parent_id = descendants.thread_id
+        WHERE child.thread_id <> ${input.threadId}
       )
       SELECT thread_id AS "threadId", (
         SELECT CASE WHEN COUNT(DISTINCT task.run_id) = 1 THEN MIN(task.run_id) END
@@ -2577,6 +2588,10 @@ export const make = Effect.gen(function* () {
         { rates, priceOverrides, modelAliases, usageByDriver, rateModel: rateModelResolver },
         rows,
       );
+    const breakdownCost = (rows: typeof turns) => {
+      const { costUsd, unpricedTokens, turnsWithoutUsage } = price(rows);
+      return costUsd === null && unpricedTokens === 0 && turnsWithoutUsage === 0 ? 0 : costUsd;
+    };
     const currentRates = rates;
     const result = price(allTurns);
     if (result.unpricedModels.length > 0) {
@@ -2597,7 +2612,13 @@ export const make = Effect.gen(function* () {
       : null;
     return {
       ...(currentRates === rates ? result : price(allTurns)),
-      ...(delegated.length > 0 ? { directCostUsd: price(turns).costUsd } : {}),
+      ...(children.length > 0
+        ? {
+            subagentCount: children.length,
+            directCostUsd: breakdownCost(turns),
+            delegatedCostUsd: breakdownCost(delegated),
+          }
+        : {}),
       ...(grouped === null
         ? {}
         : {

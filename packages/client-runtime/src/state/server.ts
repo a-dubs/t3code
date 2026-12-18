@@ -2263,7 +2263,7 @@ export function createServerEnvironmentAtoms<R, E>(
         let base: UsageSummary | null = Option.getOrNull(previous);
         if (base === null && !forced) {
           const provisional = yield* request(WS_METHODS.serverGetUsageSummary, {
-            ...input,
+            ...(input.includeTasks ? readBaseInput : input),
             provisional: true,
           }).pipe(Effect.option);
           if (Option.isSome(provisional)) {

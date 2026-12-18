@@ -225,6 +225,8 @@ export const ThreadUsageCost = Schema.Struct({
   unpricedModels: Schema.Array(TrimmedNonEmptyString),
   /** Finished turns that reported no usage. */
   turnsWithoutUsage: NonNegativeInt,
+  subagentCount: Schema.optional(NonNegativeInt),
+  delegatedCostUsd: Schema.optional(Schema.NullOr(Schema.Number)),
   directCostUsd: Schema.optional(Schema.NullOr(Schema.Number)),
   turns: Schema.optional(
     Schema.Array(

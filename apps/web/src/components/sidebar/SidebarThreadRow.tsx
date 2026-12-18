@@ -2,6 +2,7 @@ import { formatModelSlugName } from "@t3tools/shared/model";
 import { useSharedThreadPullRequestBadge } from "~/state/pullRequests";
 import { useAtomMount, useAtomValue } from "@effect/atom-react";
 import { asLaunchingThread } from "@t3tools/client-runtime/state/thread-inbox";
+import { ThreadDetailsTokens } from "../chat/ThreadDetailsTokens";
 import { ThreadHoverCard, ThreadHoverCardTrigger } from "../ThreadHoverCard";
 import { ThreadTerminalStatusButton } from "../ThreadStatusIndicators";
 import { discardComposerDraft } from "../../lib/discardComposerDraft";
@@ -466,6 +467,7 @@ function SidebarThreadTooltip({
             </div>
           </div>
         ) : null}
+        <ThreadDetailsTokens sidebar environmentId={thread.environmentId} threadId={thread.id} />
       </ThreadHoverCard>
     </>
   );

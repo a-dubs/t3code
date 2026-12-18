@@ -10,9 +10,11 @@ import { UsageRow } from "./ThreadDetailsUsage";
 export function ThreadDetailsTokens({
   environmentId,
   threadId,
+  sidebar = false,
 }: {
   readonly environmentId: EnvironmentId;
   readonly threadId: ThreadId;
+  readonly sidebar?: boolean;
 }) {
   const gt = useGT();
   const locale = useFormattingLocale();
@@ -28,7 +30,32 @@ export function ThreadDetailsTokens({
   const costText =
     cost.costUsd === null ? "" : ` · ${cost.estimated ? "~" : ""}${price(cost.costUsd)}`;
   const tokens = total > 0 ? formatTokens(total, locale) : gt`Unavailable`;
-  const exact = total > 0 ? gt`${{ count: formatCount(total, locale) }} tokens` : tokens;
+
+  const parts = cost.subagentCount
+    ? [
+        { label: gt`Parent`, value: cost.directCostUsd },
+        { label: gt`Subagents` + ` (${cost.subagentCount})`, value: cost.delegatedCostUsd },
+      ]
+    : [];
+  const summary = (
+    <span className="grid grid-cols-[1fr_auto] items-baseline gap-x-4 gap-y-1 text-xs tabular-nums">
+      <span className="font-medium text-foreground">{gt`Thread cost`}</span>
+      <span className="text-right text-sm font-semibold text-foreground">
+        {cost.costUsd === null
+          ? gt`Unavailable`
+          : `${cost.estimated ? "~" : ""}${price(cost.costUsd)}`}
+      </span>
+      {parts.map(({ label, value }) => (
+        <span key={label} className="contents">
+          <span className="ps-2 text-muted-foreground">{label}</span>
+          <span className="text-right text-foreground">
+            {value == null ? gt`Unknown` : price(value)}
+          </span>
+        </span>
+      ))}
+    </span>
+  );
+  if (sidebar) return <div className="border-t border-border/60 pt-1.5">{summary}</div>;
   const lines = (
     [
       [gt`Uncached input`, totals.uncachedInputTokens, category?.input],
@@ -44,11 +71,7 @@ export function ThreadDetailsTokens({
       amount: usd === undefined ? "" : price(usd),
     }));
   const notes: string[] = [gt`Estimated API cost`];
-  if (cost.directCostUsd != null && cost.costUsd != null && cost.costUsd > cost.directCostUsd) {
-    notes.push(
-      gt`Includes ${{ cost: price(cost.costUsd - cost.directCostUsd) }} for delegated threads`,
-    );
-  }
+
   if (totals.reasoningTokens > 0) {
     notes.push(
       gt`Output includes ${{ count: formatCount(totals.reasoningTokens, locale) }} thinking tokens`,
@@ -88,15 +111,20 @@ export function ThreadDetailsTokens({
           ariaValue={`${total > 0 ? formatCount(total, locale) : tokens}${costText}`}
           description={[
             ...lines.map(({ label, count, amount }) => `${label}: ${count} ${amount}`.trimEnd()),
+            ...parts.map(
+              ({ label, value }) => `${label}: ${value == null ? gt`Unknown` : price(value)}`,
+            ),
             ...notes,
           ]}
           tooltip={
-            <>
-              <span className="font-medium text-foreground tabular-nums">
-                {exact}
-                {costText}
-              </span>
-              <span className="grid grid-cols-[1fr_auto_auto] gap-x-2 tabular-nums">
+            <span className="flex w-72 max-w-full flex-col gap-2 p-1 text-xs leading-relaxed">
+              {summary}
+              <span className="grid grid-cols-[1fr_auto_auto] items-baseline gap-x-3 gap-y-1 border-y border-border/70 py-2 tabular-nums">
+                <span className="font-medium">{gt`Tokens`}</span>
+                <span className="text-end font-medium">
+                  {total > 0 ? formatCount(total, locale) : tokens}
+                </span>
+                <span className="text-end font-medium">{gt`Cost`}</span>
                 {lines.map(({ label, count, amount }) => (
                   <span key={label} className="contents">
                     <span className="text-muted-foreground">{label}</span>
@@ -105,12 +133,14 @@ export function ThreadDetailsTokens({
                   </span>
                 ))}
               </span>
-              {notes.map((note) => (
-                <span key={note} className="text-muted-foreground">
-                  {note}
-                </span>
-              ))}
-            </>
+              <span className="grid gap-0.5 text-2xs">
+                {notes.map((note) => (
+                  <span key={note} className="text-muted-foreground">
+                    {note}
+                  </span>
+                ))}
+              </span>
+            </span>
           }
         />
       </div>
