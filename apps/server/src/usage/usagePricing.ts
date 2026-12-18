@@ -324,11 +324,26 @@ export function isUnlistedModel(table: RateTable, model: string): boolean {
   );
 }
 
+// Cursor publishes these SKUs separately from the shared rate feed: https://cursor.com/docs/models
+const cursorFallbackRates = createOverrideRateTable({
+  "cursor/composer-2.5": {
+    inputCostPerMillionTokens: 0.5,
+    cacheReadCostPerMillionTokens: 0.2,
+    outputCostPerMillionTokens: 2.5,
+  },
+  "cursor/composer-2.5-fast": {
+    inputCostPerMillionTokens: 3,
+    cacheReadCostPerMillionTokens: 0.5,
+    outputCostPerMillionTokens: 15,
+  },
+});
+
 function resolveRate(table: RateTable, model: string): ModelRate | null {
   const key = stripVariantSuffix(normalizeRateKey(model));
   const bareName = bareModelName(key);
   if (bareName.length === 0 || UNPRICEABLE_MODELS.has(bareName)) return null;
-  return table.get(key) ?? null;
+  const fallback = cursorFallbackRates.get(key);
+  return table.get(key) ?? (fallback ? (table.get(bareName) ?? fallback) : null);
 }
 
 export type PricedRecord = Pick<

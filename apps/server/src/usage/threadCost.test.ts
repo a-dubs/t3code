@@ -1,4 +1,5 @@
 import { describe, expect, it } from "@effect/vitest";
+import { CursorDriver } from "@t3tools/provider-cursor/server";
 import { OpenCodeDriver } from "@t3tools/provider-opencode/server";
 import type { TurnTokenUsage } from "@t3tools/contracts";
 
@@ -58,6 +59,25 @@ const usage = (
 });
 
 describe("priceThreadTurns", () => {
+  it("prices historical Cursor Composer 2.5 turns at their own speed, including cache reads", () => {
+    const cursor = {
+      ...pricing,
+      usageByDriver: new Map([[String(CursorDriver.driverKind), CursorDriver.usage!]]),
+    };
+    const selection = { driver: "cursor", model: null, fallbackModel: "composer-2.5" };
+    const tokens = usage(1000, 100, { cachedInputTokens: 400 });
+    const standard = turn(tokens, selection);
+    const fast = turn(tokens, { ...selection, fastMode: true });
+    const result = priceThreadTurns(cursor, [standard, fast]);
+    expect(result.costUsd).toBeCloseTo(0.00063 + 0.0035, 10);
+    expect(result.estimated).toBe(true);
+    expect(
+      priceThreadTurns(cursor, [turn(tokens, { ...selection, model: "composer-2.5-fast" })])
+        .costUsd,
+    ).toBeCloseTo(0.0035, 10);
+    expect(priceThreadTurns(pricing, [turn(tokens, { model: "composer-2.5" })]).costUsd).toBeNull();
+  });
+
   it("prices a single-model thread exactly, split by token type", () => {
     const result = priceThreadTurns(pricing, [
       turn(usage(1_000, 100, { cachedInputTokens: 600, cacheCreationTokens: 200 })),

@@ -28,7 +28,11 @@ function tokens(value: unknown): number {
 }
 
 // Grok's xAI first-party rate entry has no bare alias.
-export function cursorRateModel(model: string): string {
+export function cursorRateModel(model: string, fastMode = false): string {
+  // Account events suffix the SKU, while SDK turns store speed on the run.
+  if (/^(?:cursor-)?composer-2\.5(?:-fast)?$/.test(model)) {
+    return fastMode || model.endsWith("-fast") ? "cursor/composer-2.5-fast" : "cursor/composer-2.5";
+  }
   const base = model
     .replace(/^cursor-/, "")
     .replace(/(?:-thinking)?(?:-(?:none|minimal|low|medium|high|xhigh|max))?(?:-fast)?$/, "");

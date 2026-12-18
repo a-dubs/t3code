@@ -39,10 +39,10 @@ export function priceThreadTurns(
   let unpricedTokens = 0;
   const unpricedModels = new Set<string>();
 
-  function resolvePrice(driver: string | null, model: string) {
+  function resolvePrice(driver: string | null, model: string, fastMode: boolean | undefined) {
     const reader = driver === null ? undefined : pricing.usageByDriver.get(driver);
     const identity = reader?.turnModel?.(model) ?? { model };
-    const rateModel = identity.rateModel ?? reader?.rateModel?.(identity.model);
+    const rateModel = identity.rateModel ?? reader?.rateModel?.(identity.model, fastMode);
     const record = applyModelAlias(
       {
         provider: reader?.provider ?? "unknown",
@@ -53,7 +53,7 @@ export function priceThreadTurns(
     );
     const rate =
       pricing.priceOverrides.get(record.model.trim()) ?? recordRate(pricing.rates, record);
-    return { driver, model, name: record.model, rate };
+    return { driver, model, fastMode, name: record.model, rate };
   }
   let last: ReturnType<typeof resolvePrice> | undefined;
 
@@ -106,8 +106,8 @@ export function priceThreadTurns(
       unpricedTokens += inputTokens + outputTokens;
       continue;
     }
-    if (last?.model !== model || last.driver !== turn.driver) {
-      last = resolvePrice(turn.driver, model);
+    if (last?.model !== model || last.driver !== turn.driver || last.fastMode !== turn.fastMode) {
+      last = resolvePrice(turn.driver, model, turn.fastMode);
     }
     const { rate } = last;
     if (rate === null) {

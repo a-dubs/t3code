@@ -254,6 +254,7 @@ export interface ProjectionTurnUsage {
   readonly model: string | null;
   /** The run selection, never the thread's current model. */
   readonly fallbackModel: string | null;
+  readonly fastMode?: boolean;
   readonly turnTokenUsage: TurnTokenUsage | null;
 }
 
@@ -12196,7 +12197,10 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       function* (threadId: ThreadId) {
         yield* requireThread(threadId);
         const rows = yield* sql<
-          Omit<ProjectionTurnUsage, "turnTokenUsage"> & { readonly turnTokenUsage: unknown }
+          Omit<ProjectionTurnUsage, "turnTokenUsage" | "fastMode"> & {
+            readonly turnTokenUsage: unknown;
+            readonly fastMode: number;
+          }
         >`
           SELECT
             turns.status,
@@ -12204,6 +12208,11 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             provider_threads.driver,
             json_extract(turns.payload_json, '$.model') AS model,
             json_extract(runs.payload_json, '$.modelSelection.model') AS "fallbackModel",
+            EXISTS (
+              SELECT 1 FROM json_each(runs.payload_json, '$.modelSelection.options') AS opt
+              WHERE json_extract(opt.value, '$.id') = 'fastMode'
+                AND json_extract(opt.value, '$.value') IN (1, 'true')
+            ) AS "fastMode",
             json_extract(turns.payload_json, '$.turnTokenUsage') AS "turnTokenUsage"
           FROM orchestration_v2_projection_provider_turns AS turns
           LEFT JOIN orchestration_v2_projection_provider_threads AS provider_threads
@@ -12220,6 +12229,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         `;
         return rows.map((row): ProjectionTurnUsage => ({
           ...row,
+          fastMode: row.fastMode === 1,
           turnTokenUsage: Option.getOrNull(decodeTurnTokenUsageOption(row.turnTokenUsage)),
         }));
       },

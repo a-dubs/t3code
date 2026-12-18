@@ -121,7 +121,7 @@ interface ProviderUsageRateModel {
    * The rate-table name for a model ID this provider records with a separate `rateModel`, so
    * usage mapped onto that ID prices like the provider's own records of it.
    */
-  readonly rateModel?: (model: string) => string;
+  readonly rateModel?: (model: string, fastMode?: boolean) => string;
 }
 
 export type ProviderUsageReader<Config, R> =
