@@ -2,7 +2,8 @@
 
 ## Personal fork
 
-- Keep personal changes on `personal`. Integrate upstream Stable tags in a separate worktree and keep fork changes in focused commits.
+- Base fork work and target PRs on `personal`, even though GitHub defaults to `main`. Integrate upstream Stable tags in a separate worktree and keep fork changes in focused commits.
+- On this fork, `CI` and `Native fingerprint diff` can stay pending indefinitely (PR #1). Run `vp run check:changed` locally and report any stuck checks. If Alec authorizes merging with those checks pending, proceed once local checks pass. Investigate actual failures separately.
 - Validate features in an isolated worktree. When existing threads or realistic data volume matter, seed the worktree with `vp run migrate-dev-db` from the read-only local snapshot. Use a disposable repository for tests that write files, even when the snapshot points to real projects.
 - Exercise the affected flow in the actual client and run focused checks. Report the commands, the behavior observed, and any gaps. Keep private history, credentials, and unredacted captures out of Git and public reports.
 - Test builds only against isolated state. The daily Mac app uses its existing T3 home and desktop profile. Run the personal installer only when Alec requests an installation and has quit the app and stopped its local background server.
