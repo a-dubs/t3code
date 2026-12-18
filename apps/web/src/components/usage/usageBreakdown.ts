@@ -13,16 +13,32 @@ import { msg } from "gt-react";
 import type { ShareSegment } from "./UsageShareBar";
 
 export function rankRootTasks(tasks: readonly TaskTotals[], metric: "cost" | "tokens") {
-  const groups = new Map<string, { entry: TaskTotals; children: TaskTotals[] }>();
+  const groups = new Map<
+    string,
+    {
+      entry: TaskTotals;
+      direct: TaskTotals | undefined;
+      delegated: { costUsd: number; records: number; unpricedRecords: number };
+      children: TaskTotals[];
+    }
+  >();
   for (const row of tasks) {
     const root = row.task?.rootThread;
     const key = JSON.stringify([row.environmentId, root?.threadId ?? row.task?.threadId ?? null]);
     const group = groups.get(key);
     const identity = root && row.task ? { ...row.task, ...root } : row.task;
     const children = group?.children ?? [];
-    if (root) children.push(row);
+    const delegated = group?.delegated ?? { costUsd: 0, records: 0, unpricedRecords: 0 };
+    if (root) {
+      children.push(row);
+      delegated.costUsd += row.costUsd;
+      delegated.records += row.records;
+      delegated.unpricedRecords += row.unpricedRecords;
+    }
     groups.set(key, {
       children,
+      delegated,
+      direct: root ? group?.direct : row,
       entry: {
         ...row,
         task: root ? (group?.entry.task ?? identity) : identity,
@@ -32,6 +48,11 @@ export function rankRootTasks(tasks: readonly TaskTotals[], metric: "cost" | "to
         totalTokens: (group?.entry.totalTokens ?? 0) + row.totalTokens,
       },
     });
+  }
+  for (const group of groups.values()) {
+    group.children.sort((a, b) =>
+      metric === "cost" ? b.costUsd - a.costUsd : b.totalTokens - a.totalTokens,
+    );
   }
   return [...groups.entries()].toSorted(([, a], [, b]) =>
     metric === "cost"

@@ -130,7 +130,8 @@ export function createOrchestrationEnvironmentAtoms<R, E>(
     threadUsageCost: createEnvironmentRpcQueryAtomFamily(runtime, {
       label: "environment-data:orchestration:thread-usage-cost",
       tag: ORCHESTRATION_V2_WS_METHODS.getThreadUsageCost,
-      idleTtlMs: 0,
+      idleTtlMs: 60_000,
+      staleTimeMs: 15_000,
       refreshTrigger: ({ environmentId, input }) =>
         options.threadUsageRefresh?.(environmentId, input.threadId),
     }),

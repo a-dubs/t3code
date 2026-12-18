@@ -52,6 +52,9 @@ describe("tasksByProject", () => {
       ["a", 4],
       ["c", 2],
     ]);
+    expect(ranked[1]?.[1].direct?.costUsd).toBe(3);
+    expect(ranked[1]?.[1].delegated.costUsd).toBe(1);
+    expect(rankRootTasks([delegate], "cost")[0]?.[1].direct).toBeUndefined();
     expect(ranked[1]?.[1].children).toEqual([delegate]);
     expect(rankRootTasks([delegate], "cost")[0]?.[1].entry).toMatchObject({
       task: { threadId: "a" },

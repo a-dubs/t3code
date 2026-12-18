@@ -2231,12 +2231,12 @@ function TurnFoldTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "turn-
             <ChevronRightIcon className="size-3.5" />
           )}
         </button>
+        <TurnCost runId={row.runId} />
         <TimelineRowTimestamp
           createdAt={row.createdAt}
           timestampFormat={ctx.timestampFormat}
           className="ms-auto"
         />
-        <TurnCost runId={row.runId} />
       </div>
       {loading ? <WorkHistorySkeleton /> : null}
     </div>

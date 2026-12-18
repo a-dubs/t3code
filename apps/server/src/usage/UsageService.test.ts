@@ -536,12 +536,16 @@ describe("UsageService", () => {
           });
           assert.isAbove(cost.costUsd ?? 0, 0);
           assert.strictEqual(cost.turns?.[0]?.costUsd, cost.costUsd);
+          assert.strictEqual(cost.subagentCount, 1);
           const normal = yield* service.readSummary(WINDOW);
           const warm = yield* service.readSummary(WINDOW);
           assert.strictEqual(warm.buckets.length, normal.buckets.length);
           const input = { ...WINDOW, includeTasks: true, maxStaleMs: 60_000 };
           const detailed = yield* service.readSummary({ ...input, ifRevision: normal.revision });
           assert.strictEqual(detailed.includesTasks, true);
+          const cached = yield* service.readSummary(input);
+          assert.strictEqual(cached.revision, detailed.revision);
+          assert.strictEqual(cached.scanDurationMs, 0);
           assert.strictEqual(detailed.notModified, undefined);
           assert.strictEqual(
             detailed.buckets.find((bucket) => bucket.task?.threadId === "task-1")?.task

@@ -69,6 +69,93 @@ function UsageFilter({
   );
 }
 
+function useTaskCost() {
+  const locale = useLocale();
+  const gt = useGT();
+  return (entry: { records: number; unpricedRecords: number; costUsd: number }) =>
+    entry.records > 0 && entry.unpricedRecords >= entry.records
+      ? gt`Unknown`
+      : entry.unpricedRecords > 0
+        ? gt`At least ${{ cost: formatUsd(entry.costUsd, locale) }}`
+        : formatUsd(entry.costUsd, locale);
+}
+
+function TaskRows({
+  tasks,
+  metric,
+  nested = false,
+}: {
+  readonly tasks: readonly TaskTotals[];
+  readonly metric: "tokens" | "cost";
+  readonly nested?: boolean;
+}) {
+  const gt = useGT();
+  const locale = useLocale();
+  const grid =
+    "grid grid-cols-[minmax(0,1fr)_5rem_3.5rem] items-center gap-2 border-b border-border/50 px-2 py-2 text-sm sm:grid-cols-[minmax(0,1fr)_7rem_5rem] sm:gap-3";
+  const cost = useTaskCost();
+  const title = ({ task, environmentId }: TaskTotals) =>
+    task ? (
+      <Link
+        preload={false}
+        to="/$environmentId/$threadId"
+        params={{ environmentId, threadId: task.threadId }}
+        className="block truncate hover:underline"
+      >
+        {task.title || gt`Untitled task`}
+      </Link>
+    ) : (
+      gt`Unattributed`
+    );
+  const amounts = (row: TaskTotals) => (
+    <>
+      <span className="text-right tabular-nums">{cost(row)}</span>
+      <span className="text-right tabular-nums">{formatTokens(row.totalTokens, locale)}</span>
+    </>
+  );
+  return (
+    <div className={nested ? "ps-5" : undefined}>
+      {rankRootTasks(tasks, metric).map(([key, { entry, children, direct, delegated }]) =>
+        children.length === 0 ? (
+          <div key={key} className={grid}>
+            <div className="min-w-0 ps-5">{title(entry)}</div>
+            {amounts(entry)}
+          </div>
+        ) : (
+          <Collapsible key={key}>
+            <div className={grid}>
+              <div className="flex min-w-0 items-center gap-1">
+                <CollapsibleTrigger
+                  aria-label={gt`Delegated usage`}
+                  className="group shrink-0 cursor-pointer py-1"
+                >
+                  <ChevronRightIcon className="size-4 group-data-panel-open:rotate-90" />
+                </CollapsibleTrigger>
+                <div className="min-w-0">
+                  {title(entry)}
+                  <CollapsibleTrigger className="block cursor-pointer text-left text-xs text-muted-foreground tabular-nums hover:text-foreground">
+                    {gt`Parent`} {direct ? cost(direct) : formatUsd(0, locale)} · {gt`Subagents`} (
+                    {children.length}) {cost(delegated)}
+                  </CollapsibleTrigger>
+                </div>
+              </div>
+              {amounts(entry)}
+            </div>
+            <CollapsiblePanel animate={false}>
+              {children.map((child) => (
+                <div key={child.task?.threadId} className={grid}>
+                  <div className="min-w-0 ps-10 text-muted-foreground">{title(child)}</div>
+                  {amounts(child)}
+                </div>
+              ))}
+            </CollapsiblePanel>
+          </Collapsible>
+        ),
+      )}
+    </div>
+  );
+}
+
 export function UsageTasks({
   tasks,
   models,
@@ -116,17 +203,8 @@ export function UsageTasks({
   const selectedProject = allProjects.find((project) => project.key === projectKey);
   const projects = projectKey === "" ? allProjects : selectedProject ? [selectedProject] : [];
   const filteredTasks = projectKey === "" ? modelTasks : (selectedProject?.tasks ?? []);
-  const roots = grouping === "threads" ? rankRootTasks(filteredTasks, metric) : [];
-  const grid =
-    "grid grid-cols-[minmax(0,1fr)_5rem_3.5rem] items-center gap-2 border-b border-border/50 px-2 py-2 text-sm sm:grid-cols-[minmax(0,1fr)_7rem_5rem] sm:gap-3";
   const multipleEnvironments = new Set(tasks.map((task) => task.environmentId)).size > 1;
-  const cost = (entry: { records: number; unpricedRecords: number; costUsd: number }) =>
-    entry.records > 0 && entry.unpricedRecords >= entry.records
-      ? gt`Unknown`
-      : entry.unpricedRecords > 0
-        ? gt`At least ${{ cost: formatUsd(entry.costUsd, locale) }}`
-        : formatUsd(entry.costUsd, locale);
-
+  const cost = useTaskCost();
   return (
     <div className="space-y-2" aria-busy={pending}>
       <p className="text-xs text-muted-foreground">
@@ -199,41 +277,7 @@ export function UsageTasks({
           {pending ? gt`Loading task usage...` : gt`No activity in this window.`}
         </p>
       ) : grouping === "threads" ? (
-        roots.map(([key, { entry, children }]) => (
-          <div key={key} className={grid}>
-            {entry.task ? (
-              <div className="min-w-0">
-                <Link
-                  to="/$environmentId/$threadId"
-                  params={{ environmentId: entry.environmentId, threadId: entry.task.threadId }}
-                  className="block truncate hover:underline"
-                >
-                  {entry.task.title || gt`Untitled task`}
-                </Link>
-                {children.length > 0 && (
-                  <details className="text-xs text-muted-foreground">
-                    <summary>
-                      <T>Delegated usage</T>
-                    </summary>
-                    {children.map((child) => (
-                      <div key={child.task?.threadId} className="truncate">
-                        {child.task?.title || gt`Untitled task`} · {cost(child)}
-                      </div>
-                    ))}
-                  </details>
-                )}
-              </div>
-            ) : (
-              <span>
-                <T>Unattributed</T>
-              </span>
-            )}
-            <span className="text-right tabular-nums">{cost(entry)}</span>
-            <span className="text-right tabular-nums">
-              {formatTokens(entry.totalTokens, locale)}
-            </span>
-          </div>
-        ))
+        <TaskRows tasks={filteredTasks} metric={metric} />
       ) : (
         projects.map((project) => (
           <Collapsible key={project.key} defaultOpen={projects.length === 1}>
@@ -258,30 +302,7 @@ export function UsageTasks({
               </span>
             </CollapsibleTrigger>
             <CollapsiblePanel animate={false}>
-              {project.tasks.map((entry) => (
-                <div
-                  key={entry.task?.threadId ?? "unattributed"}
-                  className="grid grid-cols-[minmax(0,1fr)_5rem_3.5rem] items-center gap-2 border-b border-border/50 py-2 pr-2 pl-16 text-sm sm:grid-cols-[minmax(0,1fr)_7rem_5rem] sm:gap-3"
-                >
-                  {entry.task === null ? (
-                    <span className="text-muted-foreground">
-                      <T>Unattributed</T>
-                    </span>
-                  ) : (
-                    <Link
-                      to="/$environmentId/$threadId"
-                      params={{ environmentId: entry.environmentId, threadId: entry.task.threadId }}
-                      className="truncate text-foreground hover:underline"
-                    >
-                      {entry.task.title || gt`Untitled task`}
-                    </Link>
-                  )}
-                  <span className="text-right tabular-nums">{cost(entry)}</span>
-                  <span className="text-right tabular-nums">
-                    {formatTokens(entry.totalTokens, locale)}
-                  </span>
-                </div>
-              ))}
+              <TaskRows tasks={project.tasks} metric={metric} nested />
             </CollapsiblePanel>
           </Collapsible>
         ))
