@@ -83,7 +83,7 @@ function fnv1a(buffer: Buffer): number {
 export async function listTranscriptFiles(
   root: string,
   sinceMs: number,
-  options?: { readonly fileName?: string },
+  options?: { readonly fileName?: string; readonly acceptFile?: (name: string) => boolean },
 ): Promise<{
   readonly files: readonly TranscriptFile[];
   readonly walked: readonly string[];
@@ -113,6 +113,7 @@ export async function listTranscriptFiles(
       entries.map((entry) => {
         const child = NodePath.join(dir, entry.name);
         if (entry.isDirectory()) return walk(child);
+        if (options?.acceptFile && !options.acceptFile(entry.name)) return [];
         return (
           fileName !== undefined
             ? entry.name === fileName

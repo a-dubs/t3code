@@ -256,7 +256,7 @@ function promptTokens(totals: UsageTokenTotals): number {
 }
 
 // A tier without the requested speed keeps the base tier's rate for that speed.
-function ratesAt(
+export function ratesAt(
   rate: ModelRate,
   speed: UsageSpeed,
   totals: UsageTokenTotals,

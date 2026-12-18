@@ -1457,6 +1457,41 @@ export const make = Effect.gen(function* () {
     readonly cached?: CachedFile;
   }
 
+  const cacheTranscript = ({
+    path,
+    records,
+    malformedRecords,
+    cached,
+    update,
+  }: ScannedFile & {
+    readonly update?: { readonly entry: CachedFile; readonly replaces: CachedFile | undefined };
+  }): ScannedFile => {
+    if (update === undefined) {
+      return cached === undefined
+        ? { path, records, malformedRecords }
+        : { path, records, malformedRecords, cached };
+    }
+    // A scan of another window may have cached its own read of this file
+    // meanwhile. Then keep whichever read saw the later file, so a slower
+    // scan never replaces newer usage with older.
+    const current = fileCache.get(path);
+    if (
+      current === update.replaces ||
+      current === undefined ||
+      isLaterRead(update.entry, current)
+    ) {
+      const stored: CachedFile = {
+        ...update.entry,
+        records: correctedBatch(update.entry.records),
+        tailRecords: correctedBatch(update.entry.tailRecords),
+      };
+      setFileCache(path, stored);
+      cacheDirty = true;
+      return { path, records, malformedRecords, cached: stored };
+    }
+    return { path, records, malformedRecords };
+  };
+
   interface ScannedDir {
     readonly provider: UsageProviderKind;
     readonly dir: string;
@@ -1504,34 +1539,7 @@ export const make = Effect.gen(function* () {
         ),
       { concurrency: TRANSCRIPT_READ_CONCURRENCY },
     );
-    const parsedFiles: ScannedFile[] = read.map(
-      ({ path, records, malformedRecords, cached, update }) => {
-        if (update === undefined) {
-          return cached === undefined
-            ? { path, records, malformedRecords }
-            : { path, records, malformedRecords, cached };
-        }
-        // A scan of another window may have cached its own read of this file
-        // meanwhile. Then keep whichever read saw the later file, so a slower
-        // scan never replaces newer usage with older.
-        const current = fileCache.get(path);
-        if (
-          current === update.replaces ||
-          current === undefined ||
-          isLaterRead(update.entry, current)
-        ) {
-          const stored: CachedFile = {
-            ...update.entry,
-            records: correctedBatch(update.entry.records),
-            tailRecords: correctedBatch(update.entry.tailRecords),
-          };
-          setFileCache(path, stored);
-          cacheDirty = true;
-          return { path, records, malformedRecords, cached: stored };
-        }
-        return { path, records, malformedRecords };
-      },
-    );
+    const parsedFiles = read.map(cacheTranscript);
     const livePaths = new Set(files.map((file) => file.path));
     for (const file of read) {
       if (file.failed || !file.path.endsWith(".jsonl.zst")) continue;
@@ -2513,6 +2521,92 @@ export const make = Effect.gen(function* () {
     return summary;
   });
 
+  const readCodexRequests = Effect.fn("UsageService.readCodexRequests")(function* (
+    settings: ServerSettingsValue,
+    turns: readonly ProjectionStore.ProjectionTurnUsage[],
+  ) {
+    const sessions = new Set(
+      turns.flatMap((turn) =>
+        turn.driver === "codex" &&
+        turn.nativeTurnId &&
+        turn.sessionId &&
+        /^[a-f0-9]{8}-[a-f0-9]{4}-7[a-f0-9]{3}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(turn.sessionId)
+          ? [turn.sessionId]
+          : [],
+      ),
+    );
+    const result = new Map<string, Map<string, UsageRecord[]>>();
+    const codex = transcriptReaders.find(({ reader }) => reader.provider === "codex");
+    if (!codex || sessions.size === 0) return result;
+    const instances = yield* usageInstances(codex.driver, settings);
+    if (!instances.length) return result;
+    // Codex files use the local creation date. Check adjacent UTC days for other time zones.
+    const dates = new Set<string>();
+    for (const session of sessions) {
+      const created = Number.parseInt(session.replaceAll("-", "").slice(0, 12), 16);
+      for (const offset of [-1, 0, 1])
+        dates.add(
+          DateTime.formatIso(DateTime.makeUnsafe(created + offset * 86400000)).slice(0, 10),
+        );
+    }
+    const folders = new Set<string>();
+    for (const instance of instances) {
+      for (const { dir } of yield* codex.reader
+        .directories(instance, { awaitRefresh: false })
+        .pipe(Effect.provideContext(readerContext))) {
+        for (const date of dates) folders.add(path.join(dir, ...date.split("-")));
+      }
+    }
+    const sessionFromFile = (name: string) => /-([a-f0-9-]{36})\.jsonl(?:\.zst)?$/i.exec(name)?.[1];
+    const acceptFile = (name: string) => sessions.has(sessionFromFile(name) ?? "");
+    const files = (yield* Effect.forEach(
+      folders,
+      (dir) => Effect.promise(() => listTranscriptFiles(dir, 0, { acceptFile })),
+      { concurrency: 4 },
+    )).flatMap((day) => day.files);
+    const selected = new Map<string, (typeof files)[number]>();
+    for (const file of files) {
+      const session = sessionFromFile(file.path);
+      if (!session || !sessions.has(session)) continue;
+      const previous = selected.get(session);
+      if (!previous || previous.mtimeMs < file.mtimeMs) selected.set(session, file);
+    }
+    if (!selected.size) return result;
+    yield* ensureScanCacheLoaded;
+    for (const [session, file] of selected) {
+      const read = yield* readFileRecords(
+        file.path,
+        file.size,
+        file.mtimeMs,
+        "codex",
+        codex.reader.format,
+      );
+      if (read.failed) continue;
+      const entry = cacheTranscript({ path: file.path, ...read });
+      const records = entry.records.filter(
+        (record) => record.sessionId === session && record.nativeTurnId,
+      );
+      const pending = records.filter(
+        (record) =>
+          record.unresolvedServiceTierTurnId !== undefined && !resolvedRecords.has(record),
+      );
+      if (pending.length && codex.reader.resolveServiceTiers) {
+        const resolved = yield* codex.reader
+          .resolveServiceTiers(pending)
+          .pipe(Effect.provideContext(readerContext));
+        for (const [record, speed] of resolved) {
+          const { unresolvedServiceTierTurnId: _turnId, ...rest } = record;
+          resolvedRecords.set(record, { ...rest, speed });
+        }
+      }
+      result.set(
+        session,
+        Map.groupBy(correctedBatch(records), (record) => record.nativeTurnId!),
+      );
+    }
+    return result;
+  });
+
   const readThreadCost = Effect.fn("UsageService.readThreadCost")(function* (
     input: ThreadUsageCostInput,
   ) {
@@ -2575,17 +2669,27 @@ export const make = Effect.gen(function* () {
       ),
     )).flat();
     const allTurns = [...turns, ...delegated];
-    const needsRates = allTurns.some(
-      ({ turnTokenUsage: usage }) =>
-        usage && !usage.localCommand && usage.usageStatus !== "unavailable",
-    );
-    if (needsRates) yield* ensureRates(false);
     const settings = yield* readSettings;
+    const requests = yield* readCodexRequests(settings, allTurns);
+    const needsRates =
+      requests.size > 0 ||
+      allTurns.some(
+        ({ turnTokenUsage: usage }) =>
+          usage && !usage.localCommand && usage.usageStatus !== "unavailable",
+      );
+    if (needsRates) yield* ensureRates(false);
     const priceOverrides = createOverrideRateTable(settings.usagePriceOverrides);
     const modelAliases = resolveModelAliases(settings.usageModelAliases);
     const price = (rows: typeof turns) =>
       priceThreadTurns(
-        { rates, priceOverrides, modelAliases, usageByDriver, rateModel: rateModelResolver },
+        {
+          rates,
+          priceOverrides,
+          modelAliases,
+          usageByDriver,
+          requests,
+          rateModel: rateModelResolver,
+        },
         rows,
       );
     const breakdownCost = (rows: typeof turns) => {

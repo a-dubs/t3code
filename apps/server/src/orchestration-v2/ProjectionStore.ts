@@ -248,6 +248,8 @@ export type ProjectionThreadPullRequests = Pick<
 >;
 
 export interface ProjectionTurnUsage {
+  readonly sessionId?: string | null;
+  readonly nativeTurnId?: string | null;
   readonly runId?: string | null;
   readonly status: OrchestrationV2ProviderTurn["status"];
   readonly driver: string | null;
@@ -12202,6 +12204,9 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             turns.status,
             CASE WHEN runs.status IS NOT 'rolled_back' THEN runs.run_id END AS "runId",
             provider_threads.driver,
+            COALESCE(json_extract(attempts.payload_json, '$.nativeThreadId'),
+              json_extract(provider_threads.payload_json, '$.nativeThreadRef.nativeId')) AS "sessionId",
+            json_extract(turns.payload_json, '$.nativeTurnRef.nativeId') AS "nativeTurnId",
             json_extract(turns.payload_json, '$.model') AS model,
             json_extract(runs.payload_json, '$.modelSelection.model') AS "fallbackModel",
             json_extract(turns.payload_json, '$.turnTokenUsage') AS "turnTokenUsage"

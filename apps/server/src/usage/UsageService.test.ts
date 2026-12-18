@@ -487,6 +487,85 @@ describe("Codex usage history", () => {
 
 describe("UsageService", () => {
   it.effect(
+    "prices Codex requests within a turn separately and falls back for incomplete logs",
+    () =>
+      Effect.gen(function* () {
+        const { home, settings } = yield* setup;
+        const sessionId = "01900000-0000-7000-8000-000000000000";
+        const dir = NodePath.join(home, "codex", "sessions", "2024", "06", "10");
+        const file = NodePath.join(dir, `rollout-2024-06-10T00-00-00-${sessionId}.jsonl`);
+        const request = (input_tokens: number, response_id: string) =>
+          JSON.stringify({
+            type: "token_usage_record",
+            timestamp: "2026-08-01T10:00:00Z",
+            payload: { response_id, usage: { input_tokens, output_tokens: 10 } },
+          }) + "\n";
+        yield* Effect.promise(async () => {
+          await NodeFSP.mkdir(dir, { recursive: true });
+          await NodeFSP.writeFile(
+            file,
+            JSON.stringify({ type: "session_meta", payload: { id: sessionId } }) +
+              "\n" +
+              JSON.stringify({
+                type: "turn_context",
+                payload: { model: "tiered", turn_id: "tier" },
+              }) +
+              "\n" +
+              request(200_000, "one"),
+          );
+        });
+        yield* Effect.gen(function* () {
+          const sql = yield* SqlClient.SqlClient;
+          yield* seedCodexHistory({ id: "tier", sessionId, model: "tiered", options: [] });
+          yield* sql`INSERT INTO orchestration_v2_projection_threads
+          (thread_id, project_id, title, default_provider, runtime_mode, interaction_mode, created_at, updated_at, payload_json)
+          VALUES ('thread-tier','project','Tier','codex','full-access','default','2026-08-01','2026-08-01','{}')`;
+          yield* sql`INSERT INTO orchestration_v2_projection_provider_threads
+          (provider_thread_id, thread_id, provider, driver, status, updated_at, payload_json)
+          VALUES ('provider-thread-tier','thread-tier','codex','codex','idle','2026-08-01',
+          ${JSON.stringify({ nativeThreadRef: { nativeId: sessionId } })})`;
+          yield* sql`UPDATE orchestration_v2_projection_provider_turns SET payload_json=json_set(payload_json,'$.turnTokenUsage',json(${JSON.stringify({ usageStatus: "complete", usageScope: "main_agent", hasSubagents: false, inputTokens: 500000, outputTokens: 20 })})) WHERE thread_id='thread-tier'`;
+          const service = yield* UsageService.make;
+          const input = { threadId: ThreadId.make("thread-tier"), includeTurns: true };
+          assert.strictEqual((yield* service.readThreadCost(input)).costUsd, 500020);
+          yield* Effect.promise(() =>
+            NodeFSP.appendFile(
+              file,
+              request(300_000, "two") +
+                request(300_000, "two") +
+                JSON.stringify({
+                  type: "turn_context",
+                  payload: { model: "tiered", turn_id: "other" },
+                }) +
+                "\n" +
+                request(400_000, "three"),
+            ),
+          );
+          const result = yield* service.readThreadCost(input);
+          assert.strictEqual(result.costUsd, 800020);
+          assert.strictEqual(result.turns?.[0]?.costUsd, 800020);
+          yield* sql`UPDATE orchestration_v2_projection_provider_turns
+            SET payload_json = json_remove(payload_json, '$.turnTokenUsage') WHERE thread_id='thread-tier'`;
+          assert.strictEqual((yield* service.readThreadCost(input)).costUsd, 800020);
+        }).pipe(
+          Effect.provide(
+            layerService({
+              prefix: "usage-tiered",
+              home,
+              settings,
+              ratesDocument: {
+                tiered: {
+                  input_cost_per_token: 1,
+                  output_cost_per_token: 1,
+                  input_cost_per_token_above_200k_tokens: 2,
+                },
+              },
+            }),
+          ),
+        );
+      }),
+  );
+  it.effect(
     "attributes the selected window to tasks without changing totals or reusing stale titles",
     () =>
       Effect.gen(function* () {
@@ -2440,7 +2519,7 @@ describe("UsageService", () => {
             60 + 20 * (version === 4 ? 1 : 2),
           );
           yield* upgraded.awaitPersisted;
-          assert.strictEqual(SCAN_CACHE_FILE_NAME, "usage-scan-cache-v20.json");
+          assert.strictEqual(SCAN_CACHE_FILE_NAME, "usage-scan-cache-v21.json");
           assert.deepStrictEqual(
             (yield* Effect.promise(() => NodeFSP.readdir(stateDir)))
               .filter((name) => name.startsWith("usage-scan-cache"))
