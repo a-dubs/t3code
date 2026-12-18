@@ -63,7 +63,8 @@ function harness(ids = ["a"], modelFilters: Record<string, UsageModelFilter> = {
   const options = {
     registry,
     environmentIds: environments.map((entry) => entry.environmentId),
-    input,
+    input: { ...input, includeTasks: true },
+    canReadTasks: (id: EnvironmentId) => id !== "plain",
     server: {
       usageSummary: (target: { environmentId: EnvironmentId; input: UsageSummaryInput }) => {
         requested.push(target);
@@ -131,7 +132,7 @@ describe("manual usage refresh", () => {
     }
     await refreshing;
     expect(requested).toEqual([
-      { environmentId: "filtered", input: { ...input, modelFilter } },
+      { environmentId: "filtered", input: { ...input, modelFilter, includeTasks: true } },
       { environmentId: "plain", input },
     ]);
   });

@@ -2,6 +2,7 @@ import { useAtomValue } from "@effect/atom-react";
 import {
   AuthProvidersManageScope,
   AuthDiagnosticsReadScope,
+  AuthOrchestrationReadScope,
   USAGE_CONTRACT_VERSION,
   type EnvironmentId,
   type UsageBucket,
@@ -74,6 +75,7 @@ const usageByWindowAtom = Atom.family((windowKey: string) =>
           input: usageSummaryInput(
             input,
             get(serverEnvironment.usageModelFilterAtom(environmentId)),
+            sessionHasScope(sessionResult, AuthOrchestrationReadScope),
           ),
         }),
       );
@@ -112,6 +114,7 @@ export interface UsageView {
     readonly merged: MergedUsage;
     readonly environments: readonly EnvironmentUsageStatus[];
   } | null;
+  readonly showingKept: boolean;
   readonly isPartial: boolean;
   readonly refresh: (input?: UsageSummaryInput) => Promise<void>;
 }
@@ -119,6 +122,7 @@ export interface UsageView {
 export function mergeAnsweredUsage(
   environments: readonly EnvironmentUsageStatus[],
   keepBucket?: (bucket: UsageBucket) => boolean,
+  splitReasoning = false,
 ): MergedUsage {
   const answered: EnvironmentUsage[] = environments.flatMap(({ environmentId, label, summary }) =>
     summary === null
@@ -134,7 +138,7 @@ export function mergeAnsweredUsage(
           },
         ],
   );
-  return mergeUsage(answered, USAGE_CONTRACT_VERSION);
+  return mergeUsage(answered, USAGE_CONTRACT_VERSION, splitReasoning);
 }
 
 const NO_HIDDEN_PROVIDERS: ReadonlySet<UsageProviderKind> = new Set();
@@ -175,6 +179,7 @@ function deriveSelection(
   environments: readonly EnvironmentUsageStatus[],
   selectedEnvironmentIds: ReadonlySet<EnvironmentId> | null,
   hiddenProviders: ReadonlySet<UsageProviderKind>,
+  splitReasoning: boolean,
 ) {
   const selectedEnvironments =
     selectedEnvironmentIds === null
@@ -185,7 +190,12 @@ function deriveSelection(
     selectedEnvironmentIds,
     hiddenProviders,
     selectedEnvironments,
-    merged: mergeAnsweredUsage(withoutProviders(selectedEnvironments, hiddenProviders)),
+    splitReasoning,
+    merged: mergeAnsweredUsage(
+      withoutProviders(selectedEnvironments, hiddenProviders),
+      undefined,
+      splitReasoning,
+    ),
   };
 }
 
@@ -193,6 +203,7 @@ export function useUsage(
   input: UsageSummaryInput,
   selectedEnvironmentIds: ReadonlySet<EnvironmentId> | null = null,
   hiddenProviders: ReadonlySet<UsageProviderKind> = NO_HIDDEN_PROVIDERS,
+  splitReasoning = false,
 ): UsageView {
   const windowKey = JSON.stringify({
     sinceDay: input.sinceDay,
@@ -201,20 +212,27 @@ export function useUsage(
     resolution: input.resolution,
     sinceTime: input.sinceTime,
     untilTime: input.untilTime,
+    includeTasks: input.includeTasks,
   });
   const atom = usageByWindowAtom(windowKey);
   const environments = useAtomValue(atom);
   // Identity-based render sync needs a derivation retained by inputs across renders.
   const [derived, setDerived] = useState(() =>
-    deriveSelection(environments, selectedEnvironmentIds, hiddenProviders),
+    deriveSelection(environments, selectedEnvironmentIds, hiddenProviders, splitReasoning),
   );
   let current = derived;
   if (
     derived.environments !== environments ||
+    derived.splitReasoning !== splitReasoning ||
     !sameSet(derived.selectedEnvironmentIds, selectedEnvironmentIds) ||
     !sameSet(derived.hiddenProviders, hiddenProviders)
   ) {
-    current = deriveSelection(environments, selectedEnvironmentIds, hiddenProviders);
+    current = deriveSelection(
+      environments,
+      selectedEnvironmentIds,
+      hiddenProviders,
+      splitReasoning,
+    );
     setDerived(current);
   }
   const { selectedEnvironments, merged } = current;
@@ -224,6 +242,7 @@ export function useUsage(
       registry: appAtomRegistry,
       server: serverEnvironment,
       presentations: environmentPresentations,
+      canReadTasks: (id) => readEnvironmentScope(id, AuthOrchestrationReadScope),
       environmentIds: selectedEnvironments
         .filter(
           (environment) =>
@@ -231,7 +250,10 @@ export function useUsage(
             readEnvironmentScope(environment.environmentId, AuthDiagnosticsReadScope),
         )
         .map(({ environmentId }) => environmentId),
-      input: nextInput ?? (JSON.parse(windowKey) as UsageSummaryInput),
+      input:
+        nextInput === undefined
+          ? (JSON.parse(windowKey) as UsageSummaryInput)
+          : { ...nextInput, ...(input.includeTasks === true ? { includeTasks: true } : {}) },
     });
 
   const answeredCount = selectedEnvironments.filter(
@@ -244,6 +266,7 @@ export function useUsage(
 
   const [lastAnswered, setLastAnswered] = useState<
     | (NonNullable<UsageView["shown"]> & {
+        readonly windowKey: string;
         readonly selection: typeof selectedEnvironmentIds;
         readonly hidden: typeof hiddenProviders;
       })
@@ -252,12 +275,13 @@ export function useUsage(
   if (
     answeredCount > 0 &&
     (lastAnswered?.merged !== merged ||
-      lastAnswered.window !== input ||
+      lastAnswered.windowKey !== windowKey ||
       !sameSet(lastAnswered.selection, selectedEnvironmentIds) ||
       !sameSet(lastAnswered.hidden, hiddenProviders))
   ) {
     setLastAnswered({
       window: input,
+      windowKey,
       merged,
       environments: selectedEnvironments,
       selection: selectedEnvironmentIds,
@@ -279,6 +303,7 @@ export function useUsage(
     selectedEnvironments,
     isPending,
     shown,
+    showingKept: isPending && kept !== null && kept.windowKey !== windowKey,
     isPartial: answeredCount > 0 && stillReporting > 0,
     refresh,
   };

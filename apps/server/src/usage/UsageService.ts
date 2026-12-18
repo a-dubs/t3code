@@ -9,9 +9,12 @@ import {
   type UsageAccessRequest,
   USAGE_CONTRACT_VERSION,
   type ServerSettings as ServerSettingsValue,
+  type ThreadUsageCost,
+  type ThreadUsageCostInput,
   type UsageProviderKind,
   type UsageSource,
   type UsagePricing,
+  type UsageTask,
   UsageSummary,
   type UsageSummaryInput,
   UsageReadError,
@@ -32,6 +35,7 @@ import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
+import * as SqlClient from "effect/sql/SqlClient";
 import { HttpClient, HttpClientResponse } from "effect/http";
 
 import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
@@ -48,6 +52,8 @@ import type {
   UsageRecord,
 } from "@t3tools/provider-core/server/usage";
 import { grokUsageFormat } from "./grokTranscriptUsage.ts";
+import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
+import { priceThreadTurns } from "./threadCost.ts";
 import {
   canonicalModelFilter,
   makeUsageDayFormatter,
@@ -113,9 +119,18 @@ const scanReaders = BUILT_IN_USAGE_DRIVERS.flatMap((driver) =>
   driver.usage?.kind === "scan" ? [{ driver, reader: driver.usage }] : [],
 );
 
-const providerRateModels = new Map(
+const providerRateModels = new Map<string, (model: string) => string>(
   BUILT_IN_USAGE_DRIVERS.flatMap(({ usage }) =>
     usage?.rateModel === undefined ? [] : [[usage.provider, usage.rateModel] as const],
+  ),
+);
+
+const rateModelResolver = (provider: string, model: string) =>
+  providerRateModels.get(provider)?.(model);
+
+const usageByDriver = new Map(
+  BUILT_IN_USAGE_DRIVERS.flatMap((driver) =>
+    driver.usage === undefined ? [] : [[String(driver.driverKind), driver.usage] as const],
   ),
 );
 
@@ -303,6 +318,10 @@ export class UsageService extends Context.Service<
   {
     readonly readSummary: (input: UsageSummaryInput) => Effect.Effect<UsageSummary, UsageReadError>;
     readonly refreshRates: Effect.Effect<UsagePricing>;
+    /** Prices one thread's own turns; the thread's family is not included. */
+    readonly readThreadCost: (
+      input: ThreadUsageCostInput,
+    ) => Effect.Effect<ThreadUsageCost, UsageReadError>;
   }
 >()("t3/usage/UsageService") {}
 
@@ -312,6 +331,8 @@ export const make = Effect.gen(function* () {
   const path = yield* Path.Path;
   const config = yield* ServerConfig.ServerConfig;
   const settingsService = yield* ServerSettings.ServerSettingsService;
+  const sql = yield* SqlClient.SqlClient;
+  const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
   const httpClient = yield* HttpClient.HttpClient;
   const hostEnvironment = yield* HostProcess.Environment;
   const hostPlatform = yield* HostProcess.Platform;
@@ -334,6 +355,88 @@ export const make = Effect.gen(function* () {
     });
   const hostname = yield* HostProcess.Hostname;
   const readerContext = yield* Effect.context<BuiltInUsageReadersEnv>();
+
+  const readTaskBindings = Effect.fn("UsageService.readTaskBindings")(function* () {
+    const rows = yield* sql<
+      UsageTask & {
+        readonly driver: string;
+        readonly sessionId: string;
+        readonly rootId: UsageTask["threadId"] | null;
+        readonly rootTitle: string | null;
+      }
+    >`
+      WITH RECURSIVE roots(thread_id, root_id) AS (
+        SELECT t.thread_id, t.thread_id
+        FROM orchestration_v2_projection_threads AS t
+        WHERE t.deleted_at IS NULL AND NOT EXISTS (
+          SELECT 1 FROM orchestration_v2_projection_threads AS parent
+          WHERE parent.thread_id = json_extract(t.payload_json, '$.lineage.parentThreadId')
+            AND parent.deleted_at IS NULL
+            AND json_extract(t.payload_json, '$.lineage.relationshipToParent') = 'subagent'
+        )
+        UNION
+        SELECT child.thread_id, roots.root_id
+        FROM roots JOIN orchestration_v2_projection_threads AS child
+          ON json_extract(child.payload_json, '$.lineage.parentThreadId') = roots.thread_id
+        WHERE child.deleted_at IS NULL
+          AND json_extract(child.payload_json, '$.lineage.relationshipToParent') = 'subagent'
+      ), native_sessions AS (
+        SELECT driver, thread_id, json_extract(payload_json, '$.nativeThreadRef.nativeId') AS session_id
+        FROM orchestration_v2_projection_provider_threads
+        UNION
+        SELECT json_extract(payload_json, '$.nativeThreadRef.driver'), thread_id,
+          json_extract(payload_json, '$.nativeThreadRef.nativeId')
+        FROM orchestration_v2_projection_provider_turns
+        UNION
+        SELECT provider_thread.driver, attempt.thread_id,
+          json_extract(attempt.payload_json, '$.nativeThreadId')
+        FROM orchestration_v2_projection_run_attempts AS attempt
+        JOIN orchestration_v2_projection_provider_threads AS provider_thread
+          ON provider_thread.provider_thread_id = attempt.provider_thread_id
+      )
+      SELECT native.driver, native.session_id AS "sessionId", thread.thread_id AS "threadId",
+        thread.title, root.thread_id AS "rootId", root.title AS "rootTitle", thread.project_id AS "projectId", project.title AS "projectTitle",
+        (SELECT run.completed_at FROM orchestration_v2_projection_runs AS run
+          WHERE run.thread_id = thread.thread_id AND run.completed_at IS NOT NULL
+          ORDER BY (run.completed_at IS NULL) DESC, run.completed_at DESC,
+            run.ordinal DESC, run.run_id DESC LIMIT 1) AS "lastTurnCompletedAt"
+      FROM native_sessions AS native
+      JOIN orchestration_v2_projection_threads AS thread ON thread.thread_id = native.thread_id
+      JOIN projection_projects AS project ON project.project_id = thread.project_id
+      LEFT JOIN roots ON roots.thread_id = thread.thread_id AND roots.root_id <> thread.thread_id
+      LEFT JOIN orchestration_v2_projection_threads AS root ON root.thread_id = roots.root_id
+      WHERE native.session_id IS NOT NULL AND native.session_id <> ''
+        AND thread.deleted_at IS NULL AND project.deleted_at IS NULL
+    `.pipe(
+      Effect.mapError(
+        (cause) =>
+          new UsageReadError({
+            reason: "scanFailed",
+            detail: "Could not read task usage bindings.",
+            cause,
+          }),
+      ),
+    );
+    const bindings = new Map<string, UsageTask | null>();
+    for (const { driver, sessionId, rootId, rootTitle, ...row } of rows) {
+      const task =
+        rootId === null || rootTitle === null
+          ? row
+          : { ...row, rootThread: { threadId: rootId, title: rootTitle } };
+      const provider = BUILT_IN_USAGE_DRIVERS.find((entry) => entry.driverKind === driver)?.usage
+        ?.provider;
+      if (provider === undefined) continue;
+      const key = `${provider}\u0000${sessionId}`;
+      const previous = bindings.get(key);
+      bindings.set(
+        key,
+        previous === null || (previous !== undefined && previous.threadId !== task.threadId)
+          ? null
+          : task,
+      );
+    }
+    return bindings;
+  });
 
   const fileCache: ScanCache = new Map();
   let fileCacheVersion = 0;
@@ -649,7 +752,7 @@ export const make = Effect.gen(function* () {
   // a fresh table, with loadRates keeping RATES_REFRESH_FLOOR_MS between attempts.
   const checkedUnlistedModels = new Set<string>();
   const refreshForUnlistedModels = Effect.fn("UsageService.refreshForUnlistedModels")(function* (
-    models: ReadonlySet<string>,
+    models: Iterable<string>,
   ) {
     const unlisted = [...models].filter(
       (model) => !checkedUnlistedModels.has(model) && isUnlistedModel(rates, model),
@@ -1649,7 +1752,12 @@ export const make = Effect.gen(function* () {
     // On a restarted server before the large scan cache is parsed, answer a provisional daily
     // read straight from the persisted summary snapshot (validated against scan/rates cache stat)
     // and warm the raw caches in the background for the follow-up exact scan.
-    if (provisional && input.resolution !== "hour" && !scanCacheLoaded) {
+    if (
+      provisional &&
+      input.includeTasks !== true &&
+      input.resolution !== "hour" &&
+      !scanCacheLoaded
+    ) {
       yield* ensurePersistedSummariesLoaded;
       const saved = persistedSummaries.get(persistedSummaryKey(input, settings))?.summary;
       if (saved !== undefined && persistedSummaryMeta !== null) {
@@ -1701,7 +1809,7 @@ export const make = Effect.gen(function* () {
     }
 
     yield* ensureScanCacheLoaded;
-    const maxStaleMs = provisional ? undefined : input.maxStaleMs;
+    const maxStaleMs = provisional || input.includeTasks === true ? undefined : input.maxStaleMs;
     if (maxStaleMs !== undefined && maxStaleMs > 0) {
       yield* loadSavedRates;
       const cachedSummary = summaryCache.get(
@@ -1934,9 +2042,8 @@ export const make = Effect.gen(function* () {
     const scanRates = rates;
     const scanRatesVersion = ratesVersion;
     const summaryPricing = pricing();
-    const rateModelResolver = (provider: UsageProviderKind, model: string) =>
-      providerRateModels.get(provider)?.(model);
 
+    const taskBindings = input.includeTasks === true ? yield* readTaskBindings() : undefined;
     const aggregator = new UsageAggregator({
       timeZone: input.timeZone,
       sinceDay: input.sinceDay,
@@ -1948,6 +2055,12 @@ export const make = Effect.gen(function* () {
       modelAliases,
       rateModel: rateModelResolver,
       ...(input.modelFilter === undefined ? {} : { modelFilter: input.modelFilter }),
+      ...(taskBindings === undefined
+        ? {}
+        : {
+            taskForRecord: (record: UsageRecord) =>
+              taskBindings.get(`${record.provider}\u0000${record.sessionId}`) ?? undefined,
+          }),
     });
 
     let resolvedAny = false;
@@ -2104,6 +2217,7 @@ export const make = Effect.gen(function* () {
         const cached = activeCachedFiles.get(file);
         const canUseRollup =
           isDaily &&
+          input.includeTasks !== true &&
           cached !== undefined &&
           isIsolatedCachedFile(cached) &&
           !duplicateCachedFiles.has(cached) &&
@@ -2280,6 +2394,7 @@ export const make = Effect.gen(function* () {
       sources,
       pricing: summaryPricing,
       scanDurationMs: Math.max(0, finishedAtMs - startedAtMs),
+      ...(input.includeTasks === true ? { includesTasks: true } : {}),
       ...(input.modelFilter === undefined ? {} : { modelFilter: input.modelFilter }),
       accessRequests: pendingAccessRequests,
       revision,
@@ -2294,7 +2409,7 @@ export const make = Effect.gen(function* () {
         (source) =>
           source.refreshing === true || source.status === "partial" || source.status === "failed",
       );
-    if (isSettledSummary) {
+    if (isSettledSummary && input.includeTasks !== true) {
       rememberSummary(
         summaryCacheKey(input, settings, scanRatesVersion, scanFileCacheVersion),
         summary,
@@ -2344,6 +2459,7 @@ export const make = Effect.gen(function* () {
       provisional,
       input.modelFilter ?? null,
       !provisional ? (input.maxStaleMs ?? 0) : 0,
+      input.includeTasks === true,
     ]);
 
   const readSummary = Effect.fn("UsageService.readSummary")(function* (
@@ -2388,7 +2504,116 @@ export const make = Effect.gen(function* () {
     return summary;
   });
 
-  return { readSummary, refreshRates, awaitPersisted } as const;
+  const readThreadCost = Effect.fn("UsageService.readThreadCost")(function* (
+    input: ThreadUsageCostInput,
+  ) {
+    const turns = yield* projectionStore.getThreadTurnUsage(input.threadId).pipe(
+      Effect.mapError(
+        (cause) =>
+          new UsageReadError({
+            reason: "scanFailed",
+            detail:
+              cause._tag === "ProjectionStoreThreadNotFoundError"
+                ? "Thread not found."
+                : "Thread usage could not be read.",
+            cause,
+          }),
+      ),
+    );
+    const children = yield* sql<{
+      threadId: ThreadUsageCostInput["threadId"];
+      spawningRunId: string | null;
+    }>`
+      WITH RECURSIVE descendants(thread_id, first_child_id) AS (
+        SELECT ${input.threadId}, NULL
+        UNION
+        SELECT child.thread_id, COALESCE(descendants.first_child_id, child.thread_id)
+        FROM descendants JOIN orchestration_v2_projection_threads AS child
+          ON json_extract(child.payload_json, '$.lineage.parentThreadId') = descendants.thread_id
+        WHERE child.deleted_at IS NULL AND child.thread_id <> ${input.threadId}
+          AND json_extract(child.payload_json, '$.lineage.relationshipToParent') = 'subagent'
+      )
+      SELECT thread_id AS "threadId", (
+        SELECT CASE WHEN COUNT(DISTINCT task.run_id) = 1 THEN MIN(task.run_id) END
+        FROM orchestration_v2_projection_subagents AS task
+        WHERE task.thread_id = ${input.threadId}
+          AND task.child_thread_id = descendants.first_child_id
+      ) AS "spawningRunId"
+      FROM descendants WHERE thread_id <> ${input.threadId}
+    `.pipe(
+      Effect.mapError(
+        (cause) =>
+          new UsageReadError({
+            reason: "scanFailed",
+            detail: "Could not read delegated thread usage.",
+            cause,
+          }),
+      ),
+    );
+    const delegated = (yield* Effect.forEach(children, ({ threadId, spawningRunId }) =>
+      projectionStore.getThreadTurnUsage(threadId).pipe(
+        Effect.map((rows) => rows.map((row) => ({ ...row, runId: spawningRunId }))),
+        Effect.mapError(
+          (cause) =>
+            new UsageReadError({
+              reason: "scanFailed",
+              detail: "Could not read delegated thread usage.",
+              cause,
+            }),
+        ),
+      ),
+    )).flat();
+    const allTurns = [...turns, ...delegated];
+    const needsRates = allTurns.some(
+      ({ turnTokenUsage: usage }) =>
+        usage && !usage.localCommand && usage.usageStatus !== "unavailable",
+    );
+    if (needsRates) yield* ensureRates(false);
+    const settings = yield* readSettings;
+    const priceOverrides = createOverrideRateTable(settings.usagePriceOverrides);
+    const modelAliases = resolveModelAliases(settings.usageModelAliases);
+    const price = (rows: typeof turns) =>
+      priceThreadTurns(
+        { rates, priceOverrides, modelAliases, usageByDriver, rateModel: rateModelResolver },
+        rows,
+      );
+    const currentRates = rates;
+    const result = price(allTurns);
+    if (result.unpricedModels.length > 0) {
+      yield* refreshForUnlistedModels(result.unpricedModels);
+    }
+    const finished = new Set(
+      turns.flatMap((turn) =>
+        turn.runId && turn.status !== "running" && turn.status !== "pending" ? [turn.runId] : [],
+      ),
+    );
+    const grouped = input.includeTurns
+      ? Map.groupBy(
+          allTurns.flatMap((turn) =>
+            turn.runId && finished.has(turn.runId) ? [{ ...turn, runId: turn.runId }] : [],
+          ),
+          (turn) => turn.runId,
+        )
+      : null;
+    return {
+      ...(currentRates === rates ? result : price(allTurns)),
+      ...(delegated.length > 0 ? { directCostUsd: price(turns).costUsd } : {}),
+      ...(grouped === null
+        ? {}
+        : {
+            turns: Array.from(grouped, ([runId, rows]) => {
+              const turn = price(rows);
+              return {
+                runId,
+                costUsd: turn.costUsd,
+                partial: turn.unpricedTokens > 0 || turn.turnsWithoutUsage > 0,
+              };
+            }),
+          }),
+    };
+  });
+
+  return { readSummary, refreshRates, readThreadCost, awaitPersisted } as const;
 });
 
 const encodeRevisionPayload = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
@@ -2405,6 +2630,7 @@ function computeUsageSummaryRevision(input: UsageSummaryInput, buckets: unknown)
         input.sinceTime ?? null,
         input.untilTime ?? null,
         input.modelFilter ?? null,
+        input.includeTasks === true,
         buckets,
       ]),
     )

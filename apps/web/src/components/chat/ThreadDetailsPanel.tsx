@@ -1,10 +1,10 @@
-import type {
-  EditorId,
-  EnvironmentId,
-  ProjectId,
-  ProjectScript,
-  ResolvedKeybindingsConfig,
-  ThreadId,
+import {
+  type EditorId,
+  type EnvironmentId,
+  type ProjectId,
+  type ProjectScript,
+  type ResolvedKeybindingsConfig,
+  type ThreadId,
 } from "@t3tools/contracts";
 
 import { scopeProjectRef } from "@t3tools/client-runtime/environment";
@@ -31,6 +31,7 @@ import {
   type ThreadDetailsUsageInput,
 } from "./ThreadDetailsUsage";
 import { ThreadDetailsTasks } from "./ThreadDetailsTasks";
+import { ThreadDetailsTokens } from "./ThreadDetailsTokens";
 import type { TaskListPlan } from "../../session-logic";
 import { ThreadDetailsItemsMenuItems } from "./ThreadDetailsItemsMenu";
 import {
@@ -321,6 +322,10 @@ export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
           context:
             visible.context && props.usage.contextWindow ? (
               <ThreadDetailsContext usage={props.usage.contextWindow} />
+            ) : null,
+          tokens:
+            visible.tokens && props.isServerThread && !props.draftId ? (
+              <ThreadDetailsTokens environmentId={props.environmentId} threadId={props.threadId} />
             ) : null,
           machineLoad: visible.machineLoad ? (
             <ThreadDetailsMachineLoad environmentId={props.environmentId} />

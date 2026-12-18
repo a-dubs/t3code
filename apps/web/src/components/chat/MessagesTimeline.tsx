@@ -147,6 +147,7 @@ import { UserMessageRow } from "./TimelineUserMessageRow";
 import {
   AssistantTimelineRow,
   AssistantMetaTimelineRow,
+  TurnCost,
   ProposedPlanTimelineRow,
   HtmlRenderTimelineRow,
   SentMessageTimelineRow,
@@ -2235,6 +2236,7 @@ function TurnFoldTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "turn-
           timestampFormat={ctx.timestampFormat}
           className="ms-auto"
         />
+        <TurnCost runId={row.runId} />
       </div>
       {loading ? <WorkHistorySkeleton /> : null}
     </div>

@@ -7,12 +7,23 @@ import {
   type UsageSourceFingerprint,
   type UsageSummary,
   type UsageTokenTotals,
+  type UsageTask,
 } from "@t3tools/contracts";
 
 export interface EnvironmentUsage {
   readonly environmentId: EnvironmentId;
   readonly label: string;
   readonly summary: UsageSummary;
+}
+
+export interface TaskTotals {
+  readonly environmentId: EnvironmentId;
+  readonly environmentLabel: string;
+  readonly task: UsageTask | null;
+  readonly costUsd: number;
+  readonly totalTokens: number;
+  readonly records: number;
+  readonly unpricedRecords: number;
 }
 
 export interface ProviderTotals {
@@ -26,6 +37,7 @@ export interface ProviderTotals {
 }
 
 export interface ModelTotals {
+  readonly reasoningEffort?: string | null;
   readonly model: string;
   readonly provider: UsageProviderKind;
   readonly costUsd: number;
@@ -100,6 +112,7 @@ export interface MergedUsage {
   readonly models: readonly ModelTotals[];
   readonly daily: readonly DailyTotals[];
   readonly hourly: readonly HourlyTotals[];
+  readonly tasks: readonly TaskTotals[];
   readonly costQuality: CostQuality;
   readonly categoryCost: CategoryCost;
   readonly speedCost: SpeedCost;
@@ -205,6 +218,7 @@ function claimSources(
       // A scan under another model filter counts different records, so its cells are not missing ones.
       if (
         owner?.source.status !== "ok" ||
+        environment.summary.includesTasks !== owner.environment.summary.includesTasks ||
         Date.parse(environment.summary.readAt) <= Date.parse(owner.environment.summary.readAt) ||
         JSON.stringify(environment.summary.modelFilter) !==
           JSON.stringify(owner.environment.summary.modelFilter)
@@ -218,15 +232,15 @@ function claimSources(
       }
       const supplemental =
         supplementalBucketsByEnvironment.get(environment.environmentId) ?? new Set<UsageBucket>();
-      let added = false;
+      const addedCells = new Set<string>();
       for (const bucket of bucketsForSource(environment.summary, source)) {
         const cell = bucketKey(bucket);
         if (seen.has(cell)) continue;
-        seen.add(cell);
+        addedCells.add(cell);
         supplemental.add(bucket);
-        added = true;
       }
-      if (!added) continue;
+      if (addedCells.size === 0) continue;
+      for (const cell of addedCells) seen.add(cell);
       supplementalBucketsByEnvironment.set(environment.environmentId, supplemental);
       sessionsByFingerprint.set(
         key,
@@ -313,6 +327,7 @@ const EMPTY_MERGED: MergedUsage = {
   models: [],
   daily: [],
   hourly: [],
+  tasks: [],
   costQuality: {
     providerReportedShare: 0,
     modelPricedShare: 0,
@@ -329,6 +344,7 @@ const EMPTY_MERGED: MergedUsage = {
 export function mergeUsage(
   environments: readonly EnvironmentUsage[],
   expectedContractVersion: number,
+  splitReasoning = false,
 ): MergedUsage {
   if (environments.length === 0) return EMPTY_MERGED;
 
@@ -381,9 +397,13 @@ export function mergeUsage(
     UsageProviderKind,
     { costUsd: number; totalTokens: number; records: number; sessions: number }
   >();
+  const taskAccumulator = new Map<string, TaskTotals>();
+  const includeTasks = current.some((environment) => environment.summary.includesTasks === true);
   const modelAccumulator = new Map<
     string,
     {
+      model: string;
+      reasoningEffort?: string | null;
       provider: UsageProviderKind;
       costUsd: number;
       totalTokens: number;
@@ -438,6 +458,25 @@ export function mergeUsage(
 
     for (const bucket of buckets) {
       const tokens = bucketTokens(bucket);
+      if (includeTasks) {
+        const key = JSON.stringify([environment.environmentId, bucket.task?.threadId ?? null]);
+        const task = taskAccumulator.get(key) ?? {
+          environmentId: environment.environmentId,
+          environmentLabel: environment.label,
+          task: bucket.task ?? null,
+          costUsd: 0,
+          totalTokens: 0,
+          records: 0,
+          unpricedRecords: 0,
+        };
+        taskAccumulator.set(key, {
+          ...task,
+          costUsd: task.costUsd + bucket.costUsd,
+          totalTokens: task.totalTokens + tokens,
+          records: task.records + bucket.records,
+          unpricedRecords: task.unpricedRecords + bucket.unpricedRecords,
+        });
+      }
 
       costUsd += bucket.costUsd;
       cacheSavingsUsd += bucket.cacheSavingsUsd;
@@ -470,8 +509,11 @@ export function mergeUsage(
       provider.records += bucket.records;
       providerAccumulator.set(bucket.provider, provider);
 
-      const modelKey = `${bucket.provider} ${bucket.model}`;
+      const reasoningEffort = splitReasoning ? (bucket.reasoningEffort ?? null) : undefined;
+      const modelKey = JSON.stringify([bucket.provider, bucket.model, reasoningEffort]);
       const model = modelAccumulator.get(modelKey) ?? {
+        model: bucket.model,
+        ...(reasoningEffort === undefined ? {} : { reasoningEffort }),
         provider: bucket.provider,
         costUsd: 0,
         totalTokens: 0,
@@ -553,9 +595,10 @@ export function mergeUsage(
     }))
     .sort((a, b) => b.costUsd - a.costUsd);
 
-  const models: ModelTotals[] = [...modelAccumulator.entries()]
-    .map(([key, totals]) => ({
-      model: key.slice(key.indexOf(" ") + 1),
+  const models: ModelTotals[] = [...modelAccumulator.values()]
+    .map((totals) => ({
+      model: totals.model,
+      ...(totals.reasoningEffort === undefined ? {} : { reasoningEffort: totals.reasoningEffort }),
       provider: totals.provider,
       costUsd: totals.costUsd,
       totalTokens: totals.totalTokens,
@@ -595,6 +638,7 @@ export function mergeUsage(
     models,
     daily,
     hourly,
+    tasks: [...taskAccumulator.values()],
     costQuality: {
       providerReportedShare: records === 0 ? 0 : providerReportedRecords / records,
       unpricedShare: records === 0 ? 0 : unpricedRecords / records,

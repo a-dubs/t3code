@@ -15,6 +15,14 @@ Usage aggregates history across Codex, Claude Code, Grok Build, OpenCode, Antigr
 - **Custom data directories**: Honors `CODEX_HOME`, `CLAUDE_CONFIG_DIR`, `GROK_HOME`, `PI_CODING_AGENT_DIR` / `PI_CODING_AGENT_SESSION_DIR`, `OPENCODE_DATA_DIR`, `ANTIGRAVITY_DATA_DIR`, and `XDG_DATA_HOME` (Muse). Use absolute or `~/` paths. Set `T3CODE_HOST_ID` to pin a container's host identity.
 - **Exclusions**: Codex and Claude Code 2.0.63+ text-generation runs (titles, commits, PR text, review guides) are not included.
 
+## Compare task costs
+
+On web and desktop, choose **Threads** or **Projects** under **Breakdown** to rank what used the most cost or tokens. All rows use the selected period, environment, project, provider, and model filters. The thread ranking groups identifiable delegates under their parent. Projects count usage where the work ran. External or ambiguous history appears under **Unattributed**.
+
+The model breakdown separates recorded reasoning levels by default. Select **Group reasoning levels** to combine them. In **Threads** or **Projects**, select a model and use **Reasoning** to narrow the breakdown. **All** includes records whose level is unknown. Codex supplies the level in its turn context.
+
+Open **Thread details** for the **Thread cost** estimate, including recorded local delegates. Enable **Show per-turn cost** in the details menu to see each recorded turn's estimate beside its completion details. Thread details prices recorded turn tokens at base API rates. Usage can include more history and pricing details from provider transcripts, so the totals can differ. Subscription costs are API equivalents.
+
 ## Custom model prices and filtering
 
 - **Custom prices & model mapping**: Open the environment dropdown on **Usage → Model prices** (or click **Set price** on an unpriced model) to set USD per million input/output/cache tokens, or set **Map to** to merge a preview/alias model ID into a target model's totals.

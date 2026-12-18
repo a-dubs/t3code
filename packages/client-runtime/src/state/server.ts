@@ -1721,6 +1721,18 @@ export function createServerEnvironmentAtoms<R, E>(
       Atom.withLabel(`environment-data:server:thread-groups-enabled:${environmentId}`),
     ),
   );
+  // The thread panel uses the rate table but doesn't scan provider histories.
+  const ratesRevision = Atom.family((_environmentId: EnvironmentId) => Atom.make(0));
+  const usagePricingAtom = Atom.family((environmentId: EnvironmentId) =>
+    Atom.make((get) => {
+      const settings = get(settingsValueAtom(environmentId));
+      return {
+        rates: get(ratesRevision(environmentId)),
+        prices: settings?.usagePriceOverrides,
+        aliases: settings?.usageModelAliases,
+      };
+    }).pipe(Atom.withEquality(sameData)),
+  );
   const usagePricesAtom = Atom.family((environmentId: EnvironmentId) =>
     Atom.make((get) => {
       const overrides = get(settingsValueAtom(environmentId))?.usagePriceOverrides ?? {};
@@ -2009,6 +2021,7 @@ export function createServerEnvironmentAtoms<R, E>(
     hiddenThreadTagsAtom,
     threadGroupsEnabledAtom,
     usageModelFilterAtom,
+    usagePricingAtom,
     providersValueAtom,
     /** A thread's MCP servers and skills; `enabled` reads its overrides as of the last fetch. */
     toolsList: createEnvironmentRpcQueryAtomFamily(runtime, {
@@ -2656,6 +2669,10 @@ export function createServerEnvironmentAtoms<R, E>(
       onStart: ({ environmentId }) => {
         forcedFreshUsageEnvironments.add(environmentId);
       },
+      onSuccess: ({ environmentId }, registry) =>
+        Effect.sync(() =>
+          registry.update(ratesRevision(environmentId), (revision) => revision + 1),
+        ),
       concurrency: {
         mode: "singleFlight",
         key: ({ environmentId }) => environmentId,

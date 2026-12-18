@@ -1,4 +1,5 @@
 import { describe, expect, it } from "@effect/vitest";
+import { ProjectId, ThreadId } from "@t3tools/contracts";
 
 import { resolveModelAliases, UsageAggregator } from "./usageAggregation.ts";
 import type { RateTable } from "./usagePricing.ts";
@@ -71,6 +72,51 @@ function aggregate(
 }
 
 describe("UsageAggregator", () => {
+  it("counts a copied request once and leaves conflicting task bindings unattributed", () => {
+    const tasks = ["a", "b"].map((id) => ({
+      threadId: ThreadId.make(id),
+      title: id,
+      projectId: ProjectId.make("project"),
+      projectTitle: "Project",
+    }));
+    const aggregator = new UsageAggregator({
+      timeZone: "UTC",
+      sinceDay: "2026-08-01",
+      untilDay: "2026-08-31",
+      rates,
+      taskForRecord: (entry) => tasks.find((task) => task.threadId === entry.sessionId),
+    });
+    aggregator.add(record({ sessionId: "a", dedupeKey: "shared" }), "/claude");
+    aggregator.add(record({ sessionId: "b", dedupeKey: "shared" }), "/claude");
+    aggregator.add(record({ sessionId: "b" }), "/claude");
+    aggregator.add(record({ sessionId: "outside" }), "/claude");
+    const result = aggregator.finish();
+    expect(result.duplicatesDropped).toBe(1);
+    expect(
+      result.buckets.map((bucket) => [bucket.sourcePath, bucket.task?.threadId, bucket.records]),
+    ).toEqual([
+      ["/claude", "b", 1],
+      ["/claude", undefined, 2],
+    ]);
+  });
+
+  it("splits model usage by recorded effort within a day and hour", () => {
+    const records = [
+      record({ reasoningEffort: "medium" }),
+      record({ reasoningEffort: "high" }),
+      record(),
+      record({ reasoningEffort: "high" }),
+    ];
+    for (const resolution of ["day", "hour"] as const) {
+      const result = aggregate(records, "UTC", resolution);
+      expect(result.buckets.map((entry) => [entry.reasoningEffort, entry.records])).toEqual([
+        ["medium", 1],
+        ["high", 2],
+        [undefined, 1],
+      ]);
+    }
+  });
+
   it("splits a bucket's cost by category and speed", () => {
     const [bucket] = aggregate([record(), record({ speed: "fast" })]).buckets;
 

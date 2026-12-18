@@ -79,6 +79,7 @@ const CodexSpeed = Schema.Literals(["standard", "fast", "ultrafast"]);
 const CodexUnreportedRequest = Schema.Struct({
   timestampMs: Schema.Finite,
   model: Schema.String,
+  reasoningEffort: Schema.optionalKey(Schema.String),
   turnId: Schema.String,
   speed: CodexSpeed,
   sawThreadSettings: Schema.Boolean,
@@ -135,6 +136,7 @@ function discardedRequests(
  */
 export const CodexScanState = Schema.Struct({
   model: Schema.mutableKey(Schema.String),
+  reasoningEffort: Schema.mutableKey(Schema.optionalKey(Schema.String)),
   speed: Schema.mutableKey(CodexSpeed),
   sessionId: Schema.mutableKey(Schema.String),
   lastUsageSignature: Schema.mutableKey(Schema.NullOr(Schema.String)),
@@ -245,6 +247,12 @@ function parseCodexRecord(parsed: unknown, state: CodexScanState): readonly Usag
 
   if (record["type"] === "turn_context") {
     state.requestLedgerActive = false;
+    const effort = payloadRecord["effort"];
+    if (typeof effort === "string" && /^[a-z0-9_-]{1,32}$/i.test(effort)) {
+      state.reasoningEffort = effort.toLowerCase();
+    } else {
+      delete state.reasoningEffort;
+    }
     if (typeof payloadRecord["model"] === "string") state.model = payloadRecord["model"];
     // Model carry is useful for usage, but history recovery needs this context's own identity.
     state.turnId =
@@ -260,7 +268,11 @@ function parseCodexRecord(parsed: unknown, state: CodexScanState): readonly Usag
   if (record["type"] === "token_usage_record") {
     const timestampMs = parseTimestampMs(record["timestamp"]);
     const usage = readCodexTokenUsage(payloadRecord["usage"]);
-    if (timestampMs === null || usage === null || state.model.length === 0) return [];
+    const requestModel = payloadRecord["model"];
+    const model =
+      typeof requestModel === "string" && requestModel.trim() ? requestModel.trim() : state.model;
+    if (timestampMs === null || usage === null || model.length === 0) return [];
+    const attribution = { ...codexAttribution(state, timestampMs), model };
     // Copied history is already billed in the parent.
     if (isForkCopy(state, timestampMs)) return [];
     const responseId = payloadRecord["response_id"];
@@ -276,13 +288,13 @@ function parseCodexRecord(parsed: unknown, state: CodexScanState): readonly Usag
       return [
         ...pending.map((request) => codexRequestRecord(state, request.usage, request)),
         {
-          ...codexRequestRecord(state, usage, codexAttribution(state, timestampMs)),
+          ...codexRequestRecord(state, usage, attribution),
           dedupeKey: JSON.stringify(["codex", state.sessionId, responseId]),
         },
       ];
     }
     state.requestLedgerActive = false;
-    (state.unreportedRequests ??= []).push({ ...codexAttribution(state, timestampMs), usage });
+    (state.unreportedRequests ??= []).push({ ...attribution, usage });
     return [];
   }
 
@@ -437,6 +449,7 @@ function codexAttribution(state: CodexScanState, timestampMs: number): CodexRequ
   return {
     timestampMs,
     model: state.model,
+    ...(state.reasoningEffort ? { reasoningEffort: state.reasoningEffort } : {}),
     turnId: state.turnId,
     speed: state.speed,
     sawThreadSettings: state.sawThreadSettings,
@@ -446,7 +459,14 @@ function codexAttribution(state: CodexScanState, timestampMs: number): CodexRequ
 function codexRequestRecord(
   state: CodexScanState,
   usage: CodexTokenUsage,
-  { timestampMs, model, turnId, speed, sawThreadSettings }: CodexRequestAttribution,
+  {
+    timestampMs,
+    model,
+    reasoningEffort,
+    turnId,
+    speed,
+    sawThreadSettings,
+  }: CodexRequestAttribution,
 ): UsageRecord {
   const inputTokens = usage.input_tokens;
   const cachedInputTokens = usage.cached_input_tokens;
@@ -467,6 +487,7 @@ function codexRequestRecord(
     provider: "codex",
     timestampMs,
     model,
+    ...(reasoningEffort ? { reasoningEffort } : {}),
     sessionId: state.sessionId,
     totals,
     reportedCostUsd: null,
@@ -500,6 +521,7 @@ export const codexUsageFormat: TranscriptUsageFormat<CodexScanState> = {
       turn_id: true,
       response_id: true,
       model: true,
+      effort: true,
       thread_settings: { service_tier: true },
       forked_from_id: true,
       source: { subagent: { thread_spawn: { parent_thread_id: true } } },

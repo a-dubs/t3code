@@ -19,6 +19,7 @@ import {
   type ProviderInstanceConfig,
   ProviderInstanceId,
   SecretProviderId,
+  ThreadId,
   UsageDay,
   type UsageSource,
   type UsageSummary,
@@ -44,6 +45,7 @@ import { HttpClient, HttpClientError, HttpClientRequest, HttpClientResponse } fr
 import * as ServerConfig from "../config.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as Sqlite from "../persistence/Sqlite.ts";
+import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as CodexUsageHistory from "./CodexUsageHistory.ts";
 import * as CursorAccountReader from "@t3tools/provider-cursor/server/CursorAccountReader";
 import * as CursorUsageAccounts from "@t3tools/provider-cursor/server/CursorUsageAccounts";
@@ -255,7 +257,13 @@ const layerService = (input: {
     Layer.provideMerge(AntigravityUsage.layer),
     Layer.provideMerge(MuseUsageHome.layer),
     Layer.provideMerge(ProviderHostLive.layer),
-    Layer.provideMerge(CodexUsageHistory.layer.pipe(Layer.provideMerge(Sqlite.layerMemory))),
+    Layer.provideMerge(
+      ProjectionStore.layer.pipe(
+        Layer.provideMerge(CodexUsageHistory.layer),
+        Layer.provide(NodeCrypto.layerDigest),
+        Layer.provideMerge(Sqlite.layerMemory),
+      ),
+    ),
     Layer.provideMerge(Layer.mock(BackgroundPolicy.BackgroundPolicy)({})),
     Layer.provideMerge(
       Layer.mock(ServerSecretStore.ServerSecretStore)({
@@ -478,6 +486,122 @@ describe("Codex usage history", () => {
 });
 
 describe("UsageService", () => {
+  it.effect(
+    "attributes the selected window to tasks without changing totals or reusing stale titles",
+    () =>
+      Effect.gen(function* () {
+        const { home, settings, transcript } = yield* setup;
+        yield* Effect.promise(() =>
+          NodeFSP.writeFile(
+            transcript,
+            claudeLine(1, 20) +
+              claudeLine(2, 40, "claude-fable-5", "session-2") +
+              claudeLine(3, 60, "claude-fable-5", "outside-t3"),
+          ),
+        );
+        yield* Effect.gen(function* () {
+          const sql = yield* SqlClient.SqlClient;
+          yield* sql`INSERT INTO projection_projects (project_id, title, workspace_root, scripts_json, created_at, updated_at)
+          VALUES ('project', 'My project', '/project', '[]', '2026-08-01', '2026-08-01')`;
+          for (const id of ["1", "2"]) {
+            yield* sql`INSERT INTO orchestration_v2_projection_threads
+            (thread_id, project_id, title, default_provider, runtime_mode, interaction_mode, created_at, updated_at, payload_json)
+            VALUES (${`task-${id}`}, 'project', ${`Task ${id}`}, 'claudeAgent', 'full-access', 'default', '2026-08-01', '2026-08-01',
+              ${JSON.stringify(id === "2" ? { lineage: { relationshipToParent: "subagent", parentThreadId: "task-1" } } : {})})`;
+            yield* sql`INSERT INTO orchestration_v2_projection_provider_threads
+            (provider_thread_id, thread_id, provider, driver, status, updated_at, payload_json)
+            VALUES (${`provider-${id}`}, ${`task-${id}`}, 'claudeAgent', 'claudeAgent', 'idle', '2026-08-01',
+              ${JSON.stringify({ nativeThreadRef: { driver: "claudeAgent", nativeId: `session-${id}` } })})`;
+            yield* sql`INSERT INTO orchestration_v2_projection_runs
+              (run_id, thread_id, ordinal, provider, status, requested_at, completed_at, payload_json)
+              VALUES (${`completed-${id}`}, ${`task-${id}`}, 1, 'claudeAgent', 'completed',
+                '2026-08-01T09:00:00Z', ${`2026-08-01T10:0${id}:00Z`}, '{}'),
+                (${`running-${id}`}, ${`task-${id}`}, 2, 'claudeAgent', 'running',
+                '2026-08-01T11:00:00Z', NULL, '{}')`;
+            yield* sql`INSERT INTO orchestration_v2_projection_nodes
+              (node_id, thread_id, run_id, root_node_id, kind, status, payload_json)
+              VALUES (${`node-${id}`}, ${`task-${id}`}, ${`completed-${id}`}, ${`node-${id}`}, 'turn', 'completed', '{}')`;
+            yield* sql`INSERT INTO orchestration_v2_projection_provider_turns
+              (provider_turn_id, thread_id, provider_thread_id, node_id, ordinal, status, payload_json)
+              VALUES (${`turn-${id}`}, ${`task-${id}`}, ${`provider-${id}`}, ${`node-${id}`}, 1, 'completed',
+                ${JSON.stringify({ model: "claude-fable-5", turnTokenUsage: { usageScope: "main_agent", usageStatus: "complete", hasSubagents: id === "1", inputTokens: 100, outputTokens: 20 } })})`;
+          }
+          yield* sql`INSERT INTO orchestration_v2_projection_subagents
+            (subagent_id, thread_id, run_id, parent_node_id, provider, child_thread_id, origin, status, updated_at, payload_json)
+            VALUES ('delegate', 'task-1', 'completed-1', 'node-1', 'claudeAgent', 'task-2', 'provider_native', 'completed', '2026-08-01', '{}')`;
+          const service = yield* UsageService.make;
+          const cost = yield* service.readThreadCost({
+            threadId: ThreadId.make("task-1"),
+            includeTurns: true,
+          });
+          assert.isAbove(cost.costUsd ?? 0, 0);
+          assert.strictEqual(cost.turns?.[0]?.costUsd, cost.costUsd);
+          const normal = yield* service.readSummary(WINDOW);
+          const warm = yield* service.readSummary(WINDOW);
+          assert.strictEqual(warm.buckets.length, normal.buckets.length);
+          const input = { ...WINDOW, includeTasks: true, maxStaleMs: 60_000 };
+          const detailed = yield* service.readSummary({ ...input, ifRevision: normal.revision });
+          assert.strictEqual(detailed.includesTasks, true);
+          assert.strictEqual(detailed.notModified, undefined);
+          assert.strictEqual(
+            detailed.buckets.find((bucket) => bucket.task?.threadId === "task-1")?.task
+              ?.lastTurnCompletedAt,
+            "2026-08-01T10:01:00Z",
+          );
+          assert.strictEqual(totalOutputTokens(detailed), totalOutputTokens(normal));
+          assert.deepStrictEqual(
+            detailed.buckets.find((bucket) => bucket.task?.threadId === "task-2")?.task?.rootThread,
+            { threadId: "task-1", title: "Task 1" },
+          );
+          assert.deepStrictEqual(
+            detailed.buckets.map((bucket) => [
+              bucket.task?.title ?? null,
+              bucket.totals.outputTokens,
+            ]),
+            [
+              ["Task 1", 20],
+              ["Task 2", 40],
+              [null, 60],
+            ],
+          );
+          assert.ok(
+            Math.abs(
+              detailed.buckets.reduce((sum, bucket) => sum + bucket.costUsd, 0) -
+                normal.buckets.reduce((sum, bucket) => sum + bucket.costUsd, 0),
+            ) < 1e-10,
+          );
+          const hourly = yield* service.readSummary({
+            ...input,
+            resolution: "hour",
+            sinceTime: "2026-08-01T09:30:00Z",
+            untilTime: "2026-08-01T10:30:00Z",
+          });
+          assert.strictEqual(totalOutputTokens(hourly), totalOutputTokens(detailed));
+          assert.strictEqual(
+            hourly.buckets.filter((bucket) => bucket.task !== undefined).length,
+            2,
+          );
+          yield* sql`UPDATE orchestration_v2_projection_threads SET title = 'Renamed task' WHERE thread_id = 'task-1'`;
+          const renamed = yield* service.readSummary({ ...input, ifRevision: detailed.revision });
+          assert.strictEqual(renamed.notModified, undefined);
+          assert.strictEqual(
+            renamed.buckets.find((bucket) => bucket.task?.threadId === "task-1")?.task?.title,
+            "Renamed task",
+          );
+          yield* sql`UPDATE orchestration_v2_projection_provider_threads
+          SET payload_json = ${JSON.stringify({ nativeThreadRef: { driver: "claudeAgent", nativeId: "session-1" } })}
+          WHERE provider_thread_id = 'provider-2'`;
+          const ambiguous = yield* service.readSummary(input);
+          assert.strictEqual(totalOutputTokens(ambiguous), totalOutputTokens(normal));
+          assert.ok(ambiguous.buckets.every((bucket) => bucket.task === undefined));
+        }).pipe(
+          Effect.provide(
+            layerService({ prefix: "usage-tasks", home, settings, ratesDocument: COPY_RATES }),
+          ),
+        );
+      }),
+  );
+
   it.effect("counts compressed Codex rollouts across refresh, rewrites, and cache restarts", () =>
     Effect.gen(function* () {
       const { home, settings } = yield* setup;
@@ -2296,7 +2420,7 @@ describe("UsageService", () => {
             60 + 20 * (version === 4 ? 1 : 2),
           );
           yield* upgraded.awaitPersisted;
-          assert.strictEqual(SCAN_CACHE_FILE_NAME, "usage-scan-cache-v18.json");
+          assert.strictEqual(SCAN_CACHE_FILE_NAME, "usage-scan-cache-v20.json");
           assert.deepStrictEqual(
             (yield* Effect.promise(() => NodeFSP.readdir(stateDir)))
               .filter((name) => name.startsWith("usage-scan-cache"))
@@ -3044,6 +3168,14 @@ describe("UsageService", () => {
           assert.isString(first.revision);
           assert.isUndefined(first.notModified);
           assert.isAbove(first.buckets.length, 0);
+
+          const detailed = yield* service.readSummary({
+            ...WINDOW,
+            includeTasks: true,
+            ifRevision: first.revision,
+          });
+          assert.isUndefined(detailed.notModified);
+          assert.notStrictEqual(detailed.revision, first.revision);
 
           const unchanged = yield* service.readSummary({
             ...WINDOW,

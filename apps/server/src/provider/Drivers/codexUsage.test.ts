@@ -148,8 +148,8 @@ describe("parseCodexLine", () => {
     const state = initialCodexScanState();
     const line = (type: string, time: string, payload: Record<string, unknown>) =>
       JSON.stringify({ type, timestamp: `2026-11-0${time}Z`, payload });
-    const context = (time: string, turn_id: string, model: string) =>
-      line("turn_context", time, { turn_id, model });
+    const context = (time: string, turn_id: string, model: string, effort?: string) =>
+      line("turn_context", time, { turn_id, model, effort });
     const tier = (time: string, service_tier: string) =>
       line("event_msg", time, {
         type: "thread_settings_applied",
@@ -163,14 +163,14 @@ describe("parseCodexLine", () => {
       });
     const parsed = [
       line("session_meta", "1T23:59:50", { id: "session-a", model_provider: "openai" }),
-      context("1T23:59:50", "turn-1", "gpt-6-sol"),
+      context("1T23:59:50", "turn-1", "gpt-6-sol", "medium"),
       request("1T23:59:51", counters(100, 20)),
       snapshot("1T23:59:52", counters(100, 20), counters(100, 20)),
       // One interrupted turn whose requests straddle midnight.
       request("1T23:59:59", counters(150, 10)),
       request("2T00:00:01", counters(50, 5)),
       tier("2T00:00:02", "priority"),
-      context("2T00:00:02", "turn-2", "gpt-6-astra"),
+      context("2T00:00:02", "turn-2", "gpt-6-astra", "xhigh"),
       request("2T00:00:03", counters(50, 5)),
       request("2T00:00:04", counters(30, 5)),
       tier("2T00:00:05", "default"),
@@ -179,6 +179,14 @@ describe("parseCodexLine", () => {
       snapshot("2T00:00:07", counters(200, 30), counters(580, 75)),
     ].flatMap((value) => parseCodexRecords(value, state));
 
+    expect(parsed.map((record) => record.reasoningEffort)).toEqual([
+      "medium",
+      "medium",
+      "medium",
+      "xhigh",
+      "xhigh",
+      undefined,
+    ]);
     const at = (time: string) => Date.parse(`2026-11-0${time}Z`);
     expect(
       parsed.map((record) => ({
@@ -237,11 +245,11 @@ describe("parseCodexLine", () => {
 
   it("bills request-ledger usage through resumed context counters and compaction", () => {
     const state = initialCodexScanState();
-    const request = (response_id: string, usage: unknown) =>
+    const request = (response_id: string, usage: unknown, model?: string) =>
       JSON.stringify({
         type: "token_usage_record",
         timestamp: "2026-08-01T05:17:45.000Z",
-        payload: { response_id, usage },
+        payload: { response_id, usage, model },
       });
     parseCodexLine(sessionMeta, state);
     parseCodexLine(turnContext, state);
@@ -254,8 +262,8 @@ describe("parseCodexLine", () => {
     // Rate-limit refreshes repeat the snapshot without another request.
     expect(parseCodexLine(counted(counters(80, 10), counters(580, 110)), state)).toBeNull();
     expect(
-      parseCodexLine(request("compaction", counters(90, 15)), state)?.totals.outputTokens,
-    ).toBe(15);
+      parseCodexLine(request("compaction", counters(90, 15), "other-model"), state),
+    ).toMatchObject({ model: "other-model", totals: { outputTokens: 15 } });
     parseCodexLine(turnContext, state);
     expect(
       parseCodexLine(counted({ ...counters(0, 0), total_tokens: 40 }, counters(580, 110)), state),

@@ -90,6 +90,8 @@ import { UsagePriceOverrides } from "./UsagePriceOverrides";
 import { UsageProviderChart } from "./UsageProviderChart";
 import { SpeedPremium, UsageModelDialog } from "./UsageModelDialog";
 import { UsageShareBar } from "./UsageShareBar";
+import { Checkbox } from "../ui/checkbox";
+import { UsageTasks } from "./UsageTasks";
 import {
   breakdownHourLabel,
   costTypeSegments,
@@ -154,6 +156,10 @@ function selectUsageModel(key: string | null): void {
   appAtomRegistry.set(selectedUsageModelKeyAtom, key);
 }
 
+function usageModelKey(model: MergedUsage["models"][number]) {
+  return JSON.stringify([model.provider, model.model, model.reasoningEffort]);
+}
+
 function UsageModelDialogHost({
   models,
   onSetPrice,
@@ -168,7 +174,7 @@ function UsageModelDialogHost({
   const model =
     selectedKey === null
       ? undefined
-      : models.find((candidate) => `${candidate.provider}:${candidate.model}` === selectedKey);
+      : models.find((candidate) => usageModelKey(candidate) === selectedKey);
   if (model === undefined) return null;
   return (
     <UsageModelDialog
@@ -209,6 +215,7 @@ export function UsagePage() {
   const metric = preferences.metric;
   const showingLimits = metric === "limits";
   const [isRefreshing, setIsRefreshing] = useState(false);
+  const [breakdown, setBreakdown] = useState<"model" | "time" | "threads" | "projects">("model");
   const [limitsNow, setLimitsNow] = useState(() => Date.now());
   const refreshingRef = useRef(false);
   const modalActionsRef = useRef<DialogPrimitive.Root.Actions | null>(null);
@@ -218,19 +225,26 @@ export function UsagePage() {
   const hiddenProviders = new Set(preferences.hiddenProviders);
   const { days: windowDays, window } = windowSelection;
   const isPast24Hours = windowDays === 1;
+  const includeTasks = (breakdown === "threads" || breakdown === "projects") && !showingLimits;
+  const usageWindow = includeTasks ? { ...window, includeTasks: true } : window;
   const {
     merged: answeredUsage,
     environments,
     selectedEnvironments,
     shown,
+    showingKept,
     isPartial,
     refresh,
-  } = useUsage(window, selectedEnvironmentIds, hiddenProviders);
+  } = useUsage(
+    usageWindow,
+    selectedEnvironmentIds,
+    hiddenProviders,
+    includeTasks || !preferences.groupReasoning,
+  );
   const merged = shown?.merged ?? answeredUsage;
   const shownWindow = shown?.window ?? window;
   const shownHourly = shownWindow.resolution === "hour";
   const refreshingUsage = isRefreshing && !showingLimits;
-  const showingKept = shown !== null && shown.window !== window;
   const presentations = useAtomValue(environmentPresentations.presentationsAtom);
   const presentationsWithProviders = useAtomValue(
     environmentPresentations.presentationsWithProvidersAtom,
@@ -574,6 +588,10 @@ export function UsagePage() {
               </div>
             ) : (
               <UsageOverview
+                breakdown={breakdown}
+                onBreakdownChange={setBreakdown}
+                groupReasoning={preferences.groupReasoning ?? false}
+                onGroupReasoningChange={(groupReasoning) => updatePreferences({ groupReasoning })}
                 merged={merged}
                 shownWindow={shownWindow}
                 hour12={hour12}
@@ -582,6 +600,7 @@ export function UsagePage() {
                 showingKept={showingKept}
                 metric={metric === "tokens" ? "tokens" : "cost"}
                 selectedEnvironments={selectedEnvironments}
+                shownEnvironments={shown?.environments ?? selectedEnvironments}
                 hiddenProviders={hiddenProviders}
                 refreshingUsage={refreshingUsage}
                 showChatGptSharing={showChatGptSharing}
@@ -622,6 +641,10 @@ export function UsagePage() {
 }
 
 function UsageOverview({
+  breakdown,
+  onBreakdownChange,
+  groupReasoning,
+  onGroupReasoningChange,
   merged,
   shownWindow,
   hour12,
@@ -630,11 +653,16 @@ function UsageOverview({
   showingKept,
   metric,
   selectedEnvironments,
+  shownEnvironments,
   hiddenProviders,
   refreshingUsage,
   showChatGptSharing,
   onSelectModel,
 }: {
+  readonly breakdown: "model" | "time" | "threads" | "projects";
+  readonly groupReasoning: boolean;
+  readonly onGroupReasoningChange: (value: boolean) => void;
+  readonly onBreakdownChange: (value: "model" | "time" | "threads" | "projects") => void;
   readonly merged: MergedUsage;
   readonly shownWindow: UsageSummaryInput;
   readonly hour12: boolean;
@@ -643,6 +671,7 @@ function UsageOverview({
   readonly showingKept: boolean;
   readonly metric: "tokens" | "cost";
   readonly selectedEnvironments: readonly EnvironmentUsageStatus[];
+  readonly shownEnvironments: readonly EnvironmentUsageStatus[];
   readonly hiddenProviders: ReadonlySet<UsageProviderKind>;
   readonly refreshingUsage: boolean;
   readonly showChatGptSharing: boolean;
@@ -651,7 +680,6 @@ function UsageOverview({
   const gt = useGT();
   const locale = useLocale();
   const m = useMessages();
-  const [breakdown, setBreakdown] = useState<"model" | "time">("model");
   const shownHourly = shownWindow.resolution === "hour";
   const loading = usageLoading(showingKept, selectedEnvironments, refreshingUsage, hiddenProviders);
   // Copy the primitive; JSX reads of loading.partial would merge all derivations into one compiler cache
@@ -924,13 +952,21 @@ function UsageOverview({
             value={[breakdown]}
             onValueChange={(next) => {
               const value = next[0];
-              if (value === "model" || value === "time") setBreakdown(value);
+              if (
+                value === "model" ||
+                value === "time" ||
+                value === "threads" ||
+                value === "projects"
+              )
+                onBreakdownChange(value);
             }}
           >
             {(
               [
                 { value: "model", label: gt`Model` },
                 { value: "time", label: shownHourly ? gt`Hour` : gt`Day` },
+                { value: "threads", label: gt`Threads` },
+                { value: "projects", label: gt`Projects` },
               ] as const
             ).map((option) => (
               <Toggle key={option.value} value={option.value}>
@@ -940,7 +976,26 @@ function UsageOverview({
           </ToggleGroup>
         </div>
 
-        {breakdown === "model" ? (
+        {breakdown === "model" && (
+          <label className="flex items-center gap-2 self-start text-sm">
+            <Checkbox checked={groupReasoning} onCheckedChange={onGroupReasoningChange} />
+            <T>Group reasoning levels</T>
+          </label>
+        )}
+        {breakdown === "threads" || breakdown === "projects" ? (
+          <UsageTasks
+            tasks={showingKept ? [] : merged.tasks}
+            models={merged.models}
+            environments={showingKept ? [] : shownEnvironments}
+            grouping={breakdown}
+            metric={metric}
+            pending={showingKept || loadingPartial}
+            unsupported={selectedEnvironments.some(
+              (environment) =>
+                environment.summary !== null && environment.summary.includesTasks !== true,
+            )}
+          />
+        ) : breakdown === "model" ? (
           <table className="w-full text-sm">
             <thead>
               <tr className="border-b border-border text-right text-xs text-muted-foreground">
@@ -968,7 +1023,7 @@ function UsageOverview({
                 </tr>
               ) : (
                 breakdownModels.map((model, index) => {
-                  const key = `${model.provider}:${model.model}`;
+                  const key = usageModelKey(model);
                   const value = metric === "tokens" ? model.totalTokens : model.costUsd;
                   const hasBar = value > 0 && breakdownPeak > 0;
                   const share = modelShare(model, metric === "tokens" ? "tokens" : "cost");
@@ -990,6 +1045,11 @@ function UsageOverview({
                         >
                           <ProviderMark provider={model.provider} className="size-3.5" />
                           {model.model}
+                          {model.reasoningEffort !== undefined && (
+                            <span className="text-xs text-muted-foreground">
+                              {model.reasoningEffort ?? gt`Unknown`}
+                            </span>
+                          )}
                         </button>
                         {hasBar ? (
                           <div aria-hidden className={cn("mt-1.5 h-0.5 max-w-48", rowFigures)}>

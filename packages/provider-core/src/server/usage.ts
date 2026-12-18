@@ -15,6 +15,7 @@ export interface UsageRecord {
   readonly provider: UsageProviderKind;
   readonly timestampMs: number;
   readonly model: string;
+  readonly reasoningEffort?: string;
   readonly rateModel?: string;
   readonly sessionId: string;
   readonly totals: UsageTokenTotals;
@@ -114,6 +115,8 @@ export interface ProviderUsageScanInput<Config> {
 }
 
 interface ProviderUsageRateModel {
+  /** Convert a provider turn's model ID to the same keys used by its usage records. */
+  readonly turnModel?: (model: string) => Pick<UsageRecord, "model" | "rateModel">;
   /**
    * The rate-table name for a model ID this provider records with a separate `rateModel`, so
    * usage mapped onto that ID prices like the provider's own records of it.

@@ -17,8 +17,14 @@ const isEnvironmentRpcUnavailable = Schema.is(EnvironmentRpcUnavailableError);
 export function usageSummaryInput(
   input: UsageSummaryInput,
   modelFilter: UsageModelFilter | undefined,
+  canReadTasks = false,
 ): UsageSummaryInput {
-  return modelFilter === undefined ? input : { ...input, modelFilter };
+  const { includeTasks, ...summary } = input;
+  return {
+    ...summary,
+    ...(includeTasks && canReadTasks ? { includeTasks } : {}),
+    ...(modelFilter === undefined ? {} : { modelFilter }),
+  };
 }
 
 /** The server's reason a reset credit could not be used, or a generic line when it gave none. */
@@ -78,6 +84,7 @@ export async function refreshUsage({
   server,
   presentations,
   environmentIds,
+  canReadTasks,
   input,
 }: {
   registry: AtomRegistry.AtomRegistry;
@@ -87,13 +94,18 @@ export async function refreshUsage({
   >;
   presentations: Pick<ReturnType<typeof createEnvironmentPresentationAtoms>, "presentationAtom">;
   environmentIds: readonly EnvironmentId[];
+  canReadTasks?: (environmentId: EnvironmentId) => boolean;
   input: UsageSummaryInput;
 }): Promise<void> {
   await Promise.all(
     environmentIds.map(async (environmentId) => {
       const query = server.usageSummary({
         environmentId,
-        input: usageSummaryInput(input, registry.get(server.usageModelFilterAtom(environmentId))),
+        input: usageSummaryInput(
+          input,
+          registry.get(server.usageModelFilterAtom(environmentId)),
+          canReadTasks?.(environmentId),
+        ),
       });
       const presentation = presentations.presentationAtom(environmentId);
       const controller = new AbortController();

@@ -4,12 +4,85 @@ import {
   type CategoryCost,
   type ModelTotals,
   type SpeedCost,
+  type TaskTotals,
 } from "@t3tools/shared/usageMerge";
 import { formatDateTimeShort, formatHourShort } from "@t3tools/shared/usageFormat";
 
 import { msg } from "gt-react";
 
 import type { ShareSegment } from "./UsageShareBar";
+
+export function rankRootTasks(tasks: readonly TaskTotals[], metric: "cost" | "tokens") {
+  const groups = new Map<string, { entry: TaskTotals; children: TaskTotals[] }>();
+  for (const row of tasks) {
+    const root = row.task?.rootThread;
+    const key = JSON.stringify([row.environmentId, root?.threadId ?? row.task?.threadId ?? null]);
+    const group = groups.get(key);
+    const identity = root && row.task ? { ...row.task, ...root } : row.task;
+    const children = group?.children ?? [];
+    if (root) children.push(row);
+    groups.set(key, {
+      children,
+      entry: {
+        ...row,
+        task: root ? (group?.entry.task ?? identity) : identity,
+        records: (group?.entry.records ?? 0) + row.records,
+        unpricedRecords: (group?.entry.unpricedRecords ?? 0) + row.unpricedRecords,
+        costUsd: (group?.entry.costUsd ?? 0) + row.costUsd,
+        totalTokens: (group?.entry.totalTokens ?? 0) + row.totalTokens,
+      },
+    });
+  }
+  return [...groups.entries()].toSorted(([, a], [, b]) =>
+    metric === "cost"
+      ? b.entry.costUsd - a.entry.costUsd
+      : b.entry.totalTokens - a.entry.totalTokens,
+  );
+}
+
+export function tasksByProject(tasks: readonly TaskTotals[], metric: "cost" | "tokens") {
+  const groups = new Map<
+    string,
+    {
+      key: string;
+      projectTitle: string | null;
+      environmentLabel: string;
+      costUsd: number;
+      totalTokens: number;
+      records: number;
+      unpricedRecords: number;
+      tasks: TaskTotals[];
+    }
+  >();
+  const value = (entry: { costUsd: number; totalTokens: number }) =>
+    metric === "cost" ? entry.costUsd : entry.totalTokens;
+  for (const task of tasks) {
+    const key = JSON.stringify([task.environmentId, task.task?.projectId ?? null]);
+    const group = groups.get(key) ?? {
+      key,
+      projectTitle: task.task?.projectTitle ?? null,
+      environmentLabel: task.environmentLabel,
+      costUsd: 0,
+      totalTokens: 0,
+      records: 0,
+      unpricedRecords: 0,
+      tasks: [],
+    };
+    group.costUsd += task.costUsd;
+    group.totalTokens += task.totalTokens;
+    group.records += task.records;
+    group.unpricedRecords += task.unpricedRecords;
+    group.tasks.push(task);
+    groups.set(key, group);
+  }
+  for (const group of groups.values())
+    group.tasks.sort(
+      (left, right) =>
+        value(right) - value(left) ||
+        (left.task?.threadId ?? "").localeCompare(right.task?.threadId ?? ""),
+    );
+  return [...groups.values()].sort((left, right) => value(right) - value(left));
+}
 
 // A 24-hour window across spring-forward opens and closes on the same wall hour; date those two rows.
 export function breakdownHourLabel(
